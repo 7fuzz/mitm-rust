@@ -4,6 +4,16 @@ use mitm_core::proxy::rules::SourceScope;
 
 /// "All" or a pick of listeners and containers; deselecting the last pick falls back to All.
 pub fn chips(ui: &mut egui::Ui, scope: &mut SourceScope, listeners: &[ListenerConfig], containers: &[String]) -> bool {
+    let max_width = (ui.available_width() * 0.5).max(160.0);
+    egui::ScrollArea::horizontal()
+        .max_width(max_width)
+        .auto_shrink([true, true])
+        .id_salt("source_chips")
+        .show(ui, |ui| scroll_chips(ui, scope, listeners, containers))
+        .inner
+}
+
+fn scroll_chips(ui: &mut egui::Ui, scope: &mut SourceScope, listeners: &[ListenerConfig], containers: &[String]) -> bool {
     let mut changed = false;
     if ui.selectable_label(scope.all, "All sources").clicked() && !scope.all {
         *scope = SourceScope::default();
