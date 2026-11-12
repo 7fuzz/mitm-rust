@@ -23,6 +23,9 @@ pub struct JsonTree {
     matching_only: bool,
     hits: Option<Hits>,
     decoded: HashMap<String, Decoded>,
+    expanded_strings: HashSet<String>,
+    embedded: HashMap<String, Option<Arc<Value>>>,
+    shown_json: HashSet<String>,
 }
 
 enum Decoded {
@@ -71,6 +74,9 @@ impl JsonTree {
             matching_only: false,
             hits: None,
             decoded: HashMap::new(),
+            expanded_strings: HashSet::new(),
+            embedded: HashMap::new(),
+            shown_json: HashSet::new(),
         }
     }
 
@@ -96,6 +102,9 @@ impl JsonTree {
             collapsed: &mut self.collapsed,
             expanded_arrays: &mut self.expanded_arrays,
             decoded: &mut self.decoded,
+            expanded_strings: &mut self.expanded_strings,
+            embedded: &mut self.embedded,
+            shown_json: &mut self.shown_json,
             hits: self.hits.as_ref(),
             matching_only: self.matching_only,
             copied: None,
@@ -129,6 +138,8 @@ impl JsonTree {
     fn reset_view(&mut self) {
         self.collapsed.clear();
         self.expanded_arrays.clear();
+        self.expanded_strings.clear();
+        self.shown_json.clear();
     }
 }
 
@@ -136,6 +147,9 @@ struct View<'a> {
     collapsed: &'a mut HashSet<String>,
     expanded_arrays: &'a mut HashSet<String>,
     decoded: &'a mut HashMap<String, Decoded>,
+    expanded_strings: &'a mut HashSet<String>,
+    embedded: &'a mut HashMap<String, Option<Arc<Value>>>,
+    shown_json: &'a mut HashSet<String>,
     hits: Option<&'a Hits>,
     matching_only: bool,
     copied: Option<String>,
@@ -179,6 +193,9 @@ impl View<'_> {
                 let response = row(ui, None, job.0);
                 self.context_menu(&response, value, path);
                 self.decoded_block(ui, path);
+                if let Value::String(text) = value {
+                    self.string_actions(ui, text, path);
+                }
                 return;
             }
         };
@@ -247,6 +264,32 @@ impl View<'_> {
                     self.expanded_arrays.insert(path.to_string());
                 }
             });
+        }
+    }
+
+    fn string_actions(&mut self, ui: &mut egui::Ui, text: &str, path: &str) {
+        let long = text.chars().nth(MAX_PREVIEW_CHARS).is_some();
+        let json = embedded_json(self.embedded, text, path);
+        if !long && json.is_none() {
+            return;
+        }
+        let expanded = self.expanded_strings.contains(path);
+        let json_shown = self.shown_json.contains(path);
+        ui.horizontal(|ui| {
+            ui.add_space(ICON_WIDTH);
+            if long && ui.link(if expanded { "Show less" } else { "Show more" }).clicked() {
+                toggle(self.expanded_strings, path);
+            }
+            if json.is_some() && ui.link(if json_shown { "Hide JSON" } else { "Parse JSON" }).clicked() {
+                toggle(self.shown_json, path);
+            }
+        });
+        if long && expanded {
+            ui.indent((path, "full"), |ui| ui.add(egui::Label::new(RichText::new(text).monospace()).wrap().selectable(true)));
+        }
+        if let (true, Some(json)) = (json_shown, json) {
+            let json_path = format!("{}~json", path);
+            ui.indent((path, "json"), |ui| self.node(ui, None, &json, &json_path, false, false));
         }
     }
 
@@ -369,6 +412,20 @@ fn row(ui: &mut egui::Ui, arrow: Option<bool>, job: egui::text::LayoutJob) -> eg
         icon | ui.add(egui::Label::new(job).sense(egui::Sense::click()))
     })
     .inner
+}
+
+fn embedded_json(cache: &mut HashMap<String, Option<Arc<Value>>>, text: &str, path: &str) -> Option<Arc<Value>> {
+    let trimmed = text.trim();
+    if !(trimmed.starts_with('{') || trimmed.starts_with('[')) {
+        return None;
+    }
+    cache
+        .entry(path.to_string())
+        .or_insert_with(|| match serde_json::from_str::<Value>(trimmed) {
+            Ok(value @ (Value::Object(_) | Value::Array(_))) => Some(Arc::new(value)),
+            _ => None,
+        })
+        .clone()
 }
 
 fn leaf_display(value: &Value) -> (String, Tone) {
