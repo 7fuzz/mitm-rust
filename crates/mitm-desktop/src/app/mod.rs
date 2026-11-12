@@ -22,6 +22,7 @@ use mitm_core::collections::execute::ExecutionResult;
 use mitm_core::http::RunError;
 use mitm_core::repeater::RepeaterExecutionResult;
 use crate::features::collections::CollectionsCmd;
+use crate::features::repeater::CurlTarget;
 use crate::features::request_editor::captured::CapturedRequest;
 use crate::features::environments::{self, QuickVarScope};
 use jobs::Jobs;
@@ -198,7 +199,8 @@ impl MitmApp {
                 }
             }
 
-            AppCommand::OpenCurlImport => self.state.repeater.curl_import.open(),
+            AppCommand::OpenCurlImport => self.state.repeater.curl_import.open(CurlTarget::Repeater),
+            AppCommand::OpenCollectionsCurlImport => self.state.repeater.curl_import.open(CurlTarget::Collections),
             AppCommand::RepeaterImportCurl(curl) => {
                 self.state.repeater.create_from_curl(curl, db);
                 dock::open_tab(&mut self.dock, Tab::Repeater);

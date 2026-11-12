@@ -1,19 +1,28 @@
 use eframe::egui::{self, RichText};
 use mitm_core::http::curl::{parse_curl, ParsedCurl};
 use crate::app::command::{AppCommand, Commands};
+use crate::features::collections::CollectionsCmd;
 use crate::ui::theme::{self, Tone};
+
+#[derive(Default, Clone, Copy, PartialEq, Eq)]
+pub enum CurlTarget {
+    #[default]
+    Repeater,
+    Collections,
+}
 
 #[derive(Default)]
 pub struct CurlImport {
     open: bool,
+    target: CurlTarget,
     focus: bool,
     text: String,
     parsed: Option<Result<ParsedCurl, String>>,
 }
 
 impl CurlImport {
-    pub fn open(&mut self) {
-        *self = Self { open: true, focus: true, ..Self::default() };
+    pub fn open(&mut self, target: CurlTarget) {
+        *self = Self { open: true, focus: true, target, ..Self::default() };
     }
 }
 
@@ -57,7 +66,10 @@ pub fn show(ctx: &egui::Context, state: &mut CurlImport, cmds: &mut Commands) {
             let parsed = state.parsed.as_ref().and_then(|p| p.as_ref().ok());
             if ui.add_enabled(parsed.is_some(), crate::widgets::button::primary(ui, "Import")).clicked() {
                 if let Some(curl) = parsed {
-                    cmds.push(AppCommand::RepeaterImportCurl(curl.clone()));
+                    cmds.push(match state.target {
+                        CurlTarget::Repeater => AppCommand::RepeaterImportCurl(curl.clone()),
+                        CurlTarget::Collections => AppCommand::Collections(CollectionsCmd::ImportCurl(curl.clone())),
+                    });
                 }
                 close = true;
             }

@@ -42,7 +42,7 @@ struct TreeUi<'a> {
 }
 
 pub fn show(ui: &mut egui::Ui, state: &mut CollectionsState, cmds: &mut Commands) {
-    header(ui, state);
+    header(ui, state, cmds);
 
     let searching = !state.search.trim().is_empty();
     let visible: Cow<[CollectionTreeItem]> = if searching {
@@ -82,8 +82,11 @@ pub fn show(ui: &mut egui::Ui, state: &mut CollectionsState, cmds: &mut Commands
     }
 }
 
-fn header(ui: &mut egui::Ui, state: &mut CollectionsState) {
+fn header(ui: &mut egui::Ui, state: &mut CollectionsState, cmds: &mut Commands) {
     section_with(ui, "Collections", |ui| {
+        if icon_button(ui, icons::ARROW_SQUARE_IN, "Import cURL").clicked() {
+            cmds.push(AppCommand::OpenCollectionsCurlImport);
+        }
         if icon_button(ui, icons::PLUS, "New folder").clicked() {
             state.start_edit(TreeEdit::NewFolder { parent: None }, String::new());
         }

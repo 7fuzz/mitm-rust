@@ -2,7 +2,7 @@ use crate::app::command::AppCommand;
 use crate::app::cx::Cx;
 use mitm_core::collections::preview::preview_request_db;
 use mitm_core::collections::{self as core_collections, Collection};
-use super::{find_folder, folder_contains, CollectionsCmd, CollectionsState};
+use super::{find_folder, folder_contains, request_name, CollectionsCmd, CollectionsState, SaveTarget};
 
 impl From<CollectionsCmd> for AppCommand {
     fn from(cmd: CollectionsCmd) -> Self {
@@ -128,6 +128,13 @@ impl CollectionsState {
                 self.selected_run.remove(&id);
                 self.latest.remove(&id);
                 self.reload_runs(&id, db);
+            }
+            CollectionsCmd::ImportCurl(curl) => {
+                if let Some(folder) = self.first_root_folder_or_create(db) {
+                    let name = request_name(&curl);
+                    let saved = self.save_captured(db, SaveTarget::Folder(folder), name, curl.into());
+                    cx.report(saved);
+                }
             }
             CollectionsCmd::SaveExtractRules { request_id, rules } => {
                 self.flush(db);

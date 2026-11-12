@@ -7,6 +7,7 @@ use crate::features::request_editor::steps::{self, StepOption};
 use crate::features::request_editor::{body_editor, extract_rules};
 use crate::ui::theme::{self, Tone};
 use crate::features::request_editor::request_bar;
+use crate::features::request_editor::captured::pasted_curl;
 use super::{docs, CollectionsCmd, CollectionsState, DocsMode, EditorTab, PreviewMode};
 use crate::ui::icons;
 use crate::widgets::button::icon_button;
@@ -28,6 +29,13 @@ pub fn show(ui: &mut egui::Ui, state: &mut CollectionsState, cmds: &mut Commands
     let hint = "https://api.example.com/v1/resource or {{BASE_URL}}/endpoint";
     let bar = request_bar::show(ui, "collection_method", &mut request.method, &mut request.url, hint, executing);
     changed |= bar.method_changed | bar.url.changed();
+    if bar.url.changed() {
+        match pasted_curl(ui) {
+            Some(Ok(curl)) => super::apply_captured(request, curl.into()),
+            Some(Err(e)) => crate::ui::top_bar::flash(ui, Err(format!("cURL: {e}"))),
+            None => {}
+        }
+    }
     send |= bar.send || (bar.url.has_focus() && ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::Enter)));
     let hotkey = ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::Enter));
     send |= hotkey && ui.ui_contains_pointer();

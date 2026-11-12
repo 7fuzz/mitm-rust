@@ -31,6 +31,7 @@ pub enum AppCommand {
     SendFlowToFuzzer(i64),
 
     OpenCurlImport,
+    OpenCollectionsCurlImport,
     RepeaterImportCurl(ParsedCurl),
     Repeater(crate::features::repeater::Cmd),
     RepeaterSend(String),
