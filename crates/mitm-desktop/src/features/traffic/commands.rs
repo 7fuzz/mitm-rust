@@ -31,6 +31,7 @@ impl From<Cmd> for AppCommand {
 pub struct TrafficJobs {
     har_index: Jobs<Result<Vec<HistoryEntry>, String>>,
     exports: Jobs<Option<Result<String, String>>>,
+    clears: Jobs<Result<(), String>>,
     history_limits: Jobs<(HistorySettings, Result<(), String>)>,
 }
 
@@ -43,8 +44,21 @@ pub fn handle(traffic: &mut TrafficState, inspector: &mut InspectorState, cx: &C
             inspector.prefs.open = true;
         }
         Cmd::Clear => {
-            if cx.report(cx.core.clear_all_traffic()).is_some() {
-                traffic.clear();
+            if traffic.clearing.is_none() {
+                let progress = Arc::new(super::clear_progress::ClearProgress::default());
+                traffic.clearing = Some(Arc::clone(&progress));
+                let core = Arc::clone(cx.core);
+                let ctx = cx.ctx.clone();
+                traffic.jobs.clears.spawn(cx.rt, cx.ctx, async move {
+                    tokio::task::spawn_blocking(move || {
+                        core.clear_all_traffic_with_progress(|done, total| {
+                            progress.set(done, total);
+                            ctx.request_repaint();
+                        })
+                    })
+                    .await
+                    .map_err(|e| e.to_string())?
+                });
             }
         }
         Cmd::OpenHarExport => {
@@ -82,6 +96,13 @@ pub fn handle(traffic: &mut TrafficState, inspector: &mut InspectorState, cx: &C
 }
 
 pub fn poll(traffic: &mut TrafficState, cx: &Cx) {
+    let clears: Vec<_> = traffic.jobs.clears.drain().collect();
+    for result in clears {
+        traffic.clearing = None;
+        if cx.report(result).is_some() {
+            traffic.clear();
+        }
+    }
     let indexes: Vec<_> = traffic.jobs.har_index.drain().collect();
     for result in indexes {
         traffic.har_export.loaded(result);

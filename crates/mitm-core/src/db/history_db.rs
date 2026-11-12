@@ -256,11 +256,32 @@ pub fn get_history_detail(
 }
 
 pub fn clear_history(db: &Db) -> Result<(), String> {
+    clear_history_with_progress(db, |_, _| {})
+}
+
+/// Deletes history in batches so `on_progress(done, total)` can report between them.
+pub fn clear_history_with_progress(db: &Db, mut on_progress: impl FnMut(u64, u64)) -> Result<(), String> {
+    const BATCH: i64 = 500;
+    let total: u64 = {
+        let conn = db.conn().map_err(|e| e.to_string())?;
+        conn.query_row("SELECT COUNT(*) FROM history", [], |r| r.get(0)).map_err(|e| e.to_string())?
+    };
+    let mut done = 0u64;
+    on_progress(done, total);
+    loop {
+        let conn = db.conn().map_err(|e| e.to_string())?;
+        let removed = conn
+            .execute("DELETE FROM history WHERE id IN (SELECT id FROM history LIMIT ?)", [BATCH])
+            .map_err(|e| e.to_string())?;
+        if removed == 0 {
+            break;
+        }
+        done += removed as u64;
+        drop(conn);
+        on_progress(done.min(total), total);
+    }
     let conn = db.conn().map_err(|e| e.to_string())?;
-    conn.execute_batch(
-        "DELETE FROM history;
-         DELETE FROM sqlite_sequence WHERE name = 'history';"
-    ).map_err(|e| e.to_string())?;
+    conn.execute("DELETE FROM sqlite_sequence WHERE name = 'history'", []).map_err(|e| e.to_string())?;
     super::bodies::collect_garbage(&conn)?;
     super::storage::reclaim(&conn)?;
     Ok(())

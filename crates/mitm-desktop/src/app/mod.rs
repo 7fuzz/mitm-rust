@@ -378,6 +378,7 @@ impl eframe::App for MitmApp {
         environments::show_quick_vars(ui.ctx(), &mut self.state.environments, now);
         let workspace = self.state.environments.active_workspace().map(|w| (w.id.clone(), w.name.clone())).unwrap_or_default();
         environments::show_export(ui.ctx(), &mut self.state.environments.export, &mut self.cmds);
+        crate::features::traffic::show_clear_progress(ui.ctx(), &self.state.traffic.clearing);
         crate::features::traffic::show_har_export(ui.ctx(), &mut self.state.traffic.har_export, &mut self.cmds);
         environments::show_import(
             ui.ctx(),
