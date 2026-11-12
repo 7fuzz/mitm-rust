@@ -98,6 +98,7 @@ pub struct ProxyState {
     pub listeners: Vec<ListenerConfig>,
     pub host_ips: Vec<mitm_core::proxy::host_ips::HostIp>,
     pub active_summary: String,
+    pub ignore_upstream_cert_errors: bool,
     /// Proxy jobs still running; their controls stay disabled until they report back.
     pub pending: u32,
     jobs: crate::app::jobs::Jobs<commands::ProxyJob>,
@@ -114,6 +115,7 @@ impl Default for ProxyState {
             listeners: Vec::new(),
             host_ips: Vec::new(),
             active_summary: String::new(),
+            ignore_upstream_cert_errors: false,
             pending: 0,
             jobs: Default::default(),
         }

@@ -19,6 +19,7 @@ pub enum Cmd {
     RegenerateCa,
     SetCaScope(String),
     SetCaRotation(u32),
+    SetIgnoreUpstreamCertErrors(bool),
     ClearData(mitm_core::DataCategory),
     RefreshDataCounts,
 }
@@ -84,6 +85,11 @@ pub fn handle(s: Settings, cx: &Cx, cmd: Cmd) {
         Cmd::SetCaRotation(days) => {
             if let Some(()) = cx.report(core.set_ca_rotation_days(days)) {
                 s.cert.rotation_days = days;
+            }
+        }
+        Cmd::SetIgnoreUpstreamCertErrors(ignore) => {
+            if let Some(()) = cx.report(cx.rt.block_on(core.set_ignore_upstream_cert_errors(ignore))) {
+                s.proxy.ignore_upstream_cert_errors = ignore;
             }
         }
         Cmd::SetCaScope(draft) => {
