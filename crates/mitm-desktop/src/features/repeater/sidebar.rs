@@ -1,6 +1,6 @@
 use eframe::egui::{self, RichText};
 use mitm_core::repeater::RepeaterTab;
-use crate::app::command::Commands;
+use crate::app::command::{AppCommand, Commands};
 use crate::ui::theme::{self, Tone};
 use crate::widgets::pills::{method_text, status_text};
 use crate::widgets::search::search_field;
@@ -11,6 +11,9 @@ use crate::widgets::button::icon_button;
 
 pub fn show(ui: &mut egui::Ui, state: &mut RepeaterState, cmds: &mut Commands) {
     section_with(ui, &format!("Requests · {}", state.tabs.len()), |ui| {
+        if icon_button(ui, icons::ARROW_SQUARE_IN, "Import cURL").clicked() {
+            cmds.push(AppCommand::OpenCurlImport);
+        }
         if icon_button(ui, icons::PLUS, "New request").clicked() {
             cmds.push(super::Cmd::New);
         }
