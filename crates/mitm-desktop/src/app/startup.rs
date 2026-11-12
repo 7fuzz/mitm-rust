@@ -45,6 +45,7 @@ pub(super) fn startup_state(rt: &Runtime, core: &MitmCore) -> AppState {
     }
     state.certificate.rotation_days = core.ca_rotation_days();
     rt.block_on(core.start_ca_rotation());
+    state.proxy.ignore_upstream_cert_errors = rt.block_on(core.ignore_upstream_cert_errors());
     state.proxy.apply_statuses(&rt.block_on(core.listener_status()));
     state.proxy.reload_host_ips();
     state.certificate.set_info(core.ca_info().ok());

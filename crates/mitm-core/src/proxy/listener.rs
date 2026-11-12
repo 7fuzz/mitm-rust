@@ -11,6 +11,9 @@ pub struct ProxyConfig {
     pub proxy_mode: String,     // 'on', 'off', 'block_client', 'block'
     #[serde(default)]
     pub ws_mitm_enabled: bool,
+    /// Lets the proxy talk to upstream servers whose certificate is invalid or self-signed
+    #[serde(default)]
+    pub ignore_upstream_cert_errors: bool,
     /// Which listeners' traffic may be intercepted
     #[serde(default)]
     pub intercept_source_scope: SourceScope,
@@ -55,6 +58,7 @@ impl Default for ProxyConfig {
             intercept_mode: "request".to_string(),
             proxy_mode: "on".to_string(),
             ws_mitm_enabled: false,
+            ignore_upstream_cert_errors: false,
             intercept_source_scope: SourceScope::default(),
         }
     }

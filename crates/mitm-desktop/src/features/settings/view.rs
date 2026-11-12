@@ -567,6 +567,15 @@ fn proxy_section(
                 });
         });
 
+    section(ui, "Upstream servers");
+    let mut ignore = proxy.ignore_upstream_cert_errors;
+    let toggle = ui
+        .checkbox(&mut ignore, "Ignore certificate errors")
+        .on_hover_text("Connect to servers with invalid, expired or self-signed certificates");
+    if toggle.changed() {
+        cmds.push(Cmd::SetIgnoreUpstreamCertErrors(ignore));
+    }
+
     section(ui, "System");
     egui::Grid::new("system_info_grid")
         .num_columns(2)

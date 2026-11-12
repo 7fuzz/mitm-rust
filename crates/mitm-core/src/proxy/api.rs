@@ -270,6 +270,16 @@ impl MitmCore {
         Ok(())
     }
 
+    pub async fn ignore_upstream_cert_errors(&self) -> bool {
+        self.state.proxy_config.read().await.ignore_upstream_cert_errors
+    }
+
+    pub async fn set_ignore_upstream_cert_errors(&self, ignore: bool) -> Result<(), String> {
+        db::set_preference(&self.db, "ignore_upstream_cert_errors", if ignore { "true" } else { "false" })?;
+        self.state.proxy_config.write().await.ignore_upstream_cert_errors = ignore;
+        Ok(())
+    }
+
     /// Forwards every paused flow unmodified and returns how many were released.
     pub fn forward_all_intercepted(&self) -> usize {
         self.pending_flow_ids()

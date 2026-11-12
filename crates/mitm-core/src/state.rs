@@ -174,6 +174,7 @@ impl AppState {
             intercept_mode: initial_intercept_mode,
             proxy_mode: initial_proxy_mode,
             ws_mitm_enabled: initial_ws_mitm_enabled,
+            ignore_upstream_cert_errors: crate::db::get_preference(&db, "ignore_upstream_cert_errors").is_some_and(|v| v == "true"),
             intercept_source_scope: load_source_scope(&db, "intercept_source_scope"),
         };
 

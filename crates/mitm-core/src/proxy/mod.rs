@@ -1,4 +1,5 @@
 mod api;
+mod upstream_tls;
 mod containers_api;
 pub use containers_api::ContainerRow;
 pub mod containers;
@@ -251,11 +252,8 @@ async fn handle_http(
     listener_label: String,
     container: ContainerTag,
 ) -> Result<Response<Full<Bytes>>, hyper::Error> {
-    let https = hyper_rustls::HttpsConnectorBuilder::new()
-        .with_webpki_roots()
-        .https_or_http()
-        .enable_http1()
-        .build();
+    let ignore_cert_errors = state.proxy_config.read().await.ignore_upstream_cert_errors;
+    let https = upstream_tls::connector(ignore_cert_errors);
     let client = hyper_util::client::legacy::Client::builder(hyper_util::rt::TokioExecutor::new()).build(https);
     let ws_mitm_enabled = { state.proxy_config.read().await.ws_mitm_enabled };
 
