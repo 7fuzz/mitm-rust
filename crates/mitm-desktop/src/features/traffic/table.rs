@@ -193,6 +193,12 @@ fn cell(ui: &mut egui::Ui, col: ColumnId, flow: &HistoryEntry, flags: &FlowFlags
             }
             None
         }
+        ColumnId::Container => {
+            if flow.container_label.is_empty() {
+                return None;
+            }
+            Some(ui.add(egui::Label::new(RichText::new(&flow.container_label).small()).truncate()))
+        }
         ColumnId::Host => Some(ui.add(egui::Label::new(RichText::new(&flow.host).color(weak)).truncate())),
         ColumnId::Path => Some(ui.add(egui::Label::new(RichText::new(&flow.path)).truncate())),
         ColumnId::Status => {
