@@ -6,6 +6,7 @@ pub enum ColumnId {
     Id,
     Method,
     Source,
+    Container,
     Host,
     Path,
     Status,
@@ -17,10 +18,11 @@ pub enum ColumnId {
 }
 
 impl ColumnId {
-    pub const ALL: [ColumnId; 11] = [
+    pub const ALL: [ColumnId; 12] = [
         ColumnId::Id,
         ColumnId::Method,
         ColumnId::Source,
+        ColumnId::Container,
         ColumnId::Host,
         ColumnId::Path,
         ColumnId::Status,
@@ -36,6 +38,7 @@ impl ColumnId {
             ColumnId::Id => "#",
             ColumnId::Method => "Method",
             ColumnId::Source => "Source",
+            ColumnId::Container => "Container",
             ColumnId::Host => "Host",
             ColumnId::Path => "Path",
             ColumnId::Status => "Status",
@@ -59,6 +62,7 @@ impl ColumnId {
             ColumnId::Id => 56.0,
             ColumnId::Method => 104.0,
             ColumnId::Source => 88.0,
+            ColumnId::Container => 170.0,
             ColumnId::Host => 200.0,
             ColumnId::Path => 320.0,
             ColumnId::Status => 72.0,
@@ -92,8 +96,22 @@ impl Default for ColumnLayout {
 }
 
 impl ColumnLayout {
+    /// The saved order plus any column added since it was saved, placed after
+    /// the column that precedes it in `ColumnId::ALL`.
+    fn full_order(&self) -> Vec<ColumnId> {
+        let mut order = self.order.clone();
+        for (i, col) in ColumnId::ALL.iter().enumerate() {
+            if order.contains(col) {
+                continue;
+            }
+            let after = ColumnId::ALL[..i].iter().rev().find_map(|prev| order.iter().position(|c| c == prev));
+            order.insert(after.map_or(0, |p| p + 1), *col);
+        }
+        order
+    }
+
     pub fn visible(&self) -> Vec<ColumnId> {
-        self.order.iter().copied().filter(|c| !self.hidden.contains(c)).collect()
+        self.full_order().into_iter().filter(|c| !self.hidden.contains(c)).collect()
     }
 
     pub fn is_shown(&self, col: ColumnId) -> bool {
@@ -111,6 +129,7 @@ impl ColumnLayout {
         if col == target {
             return;
         }
+        self.order = self.full_order();
         self.order.retain(|&c| c != col);
         let at = self.order.iter().position(|&c| c == target).map_or(self.order.len(), |i| i + usize::from(after));
         self.order.insert(at, col);
@@ -143,9 +162,16 @@ mod tests {
     }
 
     #[test]
+    fn a_column_missing_from_a_saved_order_appears_after_its_predecessor() {
+        let layout = ColumnLayout { order: ColumnId::ALL.iter().copied().filter(|&c| c != Container).collect(), hidden: Vec::new() };
+        assert_eq!(layout.visible(), ColumnId::ALL.to_vec());
+    }
+
+    #[test]
     fn shifting_skips_hidden_columns() {
         let mut layout = ColumnLayout::default();
         layout.set_shown(Source, false);
+        layout.set_shown(Container, false);
         layout.shift(Host, false);
         assert_eq!(layout.visible()[..3], [Id, Host, Method]);
         layout.shift(Id, false);
