@@ -45,6 +45,18 @@ impl From<ParsedCurl> for CapturedRequest {
     }
 }
 
+/// Read from the paste event, since a single-line edit has already folded the line continuations into spaces.
+pub fn pasted_curl(ui: &eframe::egui::Ui) -> Option<Result<ParsedCurl, String>> {
+    ui.input(|i| {
+        i.events.iter().find_map(|e| match e {
+            eframe::egui::Event::Paste(text) if text.trim_start().starts_with("curl ") => {
+                Some(mitm_core::http::curl::parse_curl(text.trim()))
+            }
+            _ => None,
+        })
+    })
+}
+
 pub fn header_items(headers: &[(String, String)]) -> Vec<HeaderItem> {
     headers
         .iter()

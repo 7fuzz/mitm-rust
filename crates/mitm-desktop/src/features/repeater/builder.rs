@@ -1,5 +1,5 @@
 use eframe::egui;
-use mitm_core::http::curl::{parse_curl, ParsedCurl};
+use crate::features::request_editor::captured::pasted_curl;
 use mitm_core::repeater::{HeaderItem, RepeaterTab};
 use crate::app::command::{AppCommand, Commands};
 use crate::features::request_editor::body::{content_type_for, REPEATER_BODY_TYPES};
@@ -109,16 +109,6 @@ pub fn show(ui: &mut egui::Ui, state: &mut RepeaterState, cmds: &mut Commands, n
     if send {
         cmds.push(AppCommand::RepeaterSend(id));
     }
-}
-
-/// Read from the paste event, since a single-line edit has already folded the line continuations into spaces.
-fn pasted_curl(ui: &egui::Ui) -> Option<Result<ParsedCurl, String>> {
-    ui.input(|i| {
-        i.events.iter().find_map(|e| match e {
-            egui::Event::Paste(text) if text.trim_start().starts_with("curl ") => Some(parse_curl(text.trim())),
-            _ => None,
-        })
-    })
 }
 
 fn body_type_combo(ui: &mut egui::Ui, tab: &mut RepeaterTab) -> bool {

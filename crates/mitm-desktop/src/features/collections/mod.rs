@@ -8,6 +8,7 @@ mod view;
 use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
 use mitm_core::collections::execute::ExecutionResult;
+use mitm_core::http::curl::ParsedCurl;
 use mitm_core::collections::preview::RequestPreview;
 use mitm_core::collections::{self as core_collections, CollectionTreeItem, RequestHistoryItem, RequestItem};
 use mitm_core::repeater::ExtractRuleItem;
@@ -86,6 +87,7 @@ pub enum CollectionsCmd {
     RefreshPreview(String),
     ClearRuns(String),
     SaveExtractRules { request_id: String, rules: Vec<ExtractRuleItem> },
+    ImportCurl(ParsedCurl),
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -156,6 +158,28 @@ impl Default for CollectionsState {
     }
 }
 
+pub fn apply_captured(request: &mut RequestItem, captured: CapturedRequest) {
+    request.method = captured.method;
+    request.url = captured.url;
+    request.params = captured.params;
+    request.headers = captured.headers;
+    let body = Some(captured.body_content);
+    match captured.body_type.as_str() {
+        "json" => request.body_json = body,
+        t if is_multipart(t) => request.body_form_data = body,
+        t if is_urlencoded(t) => request.body_urlencoded = body,
+        _ => request.body_raw = body,
+    }
+    request.body_type = captured.body_type;
+}
+
+fn request_name(curl: &ParsedCurl) -> String {
+    let without_scheme = curl.url.split_once("://").map_or(curl.url.as_str(), |(_, rest)| rest);
+    let path = without_scheme.find('/').map_or("/", |start| &without_scheme[start..]);
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    format!("{} {}", curl.method, path)
+}
+
 impl CollectionsState {
     pub fn load(&mut self, db: &Db, workspace_id: String) {
         self.active_workspace_id = workspace_id;
@@ -215,18 +239,7 @@ impl CollectionsState {
             }
         };
         let mut request = core_collections::create_request_db(db, folder_id.clone(), name)?;
-        request.method = captured.method;
-        request.url = captured.url;
-        request.params = captured.params;
-        request.headers = captured.headers;
-        let body = Some(captured.body_content);
-        match captured.body_type.as_str() {
-            "json" => request.body_json = body,
-            t if is_multipart(t) => request.body_form_data = body,
-            t if is_urlencoded(t) => request.body_urlencoded = body,
-            _ => request.body_raw = body,
-        }
-        request.body_type = captured.body_type;
+        apply_captured(&mut request, captured);
         core_collections::update_request_db(db, request)?;
         self.reveal.insert(folder_id);
         self.reload_tree(db);

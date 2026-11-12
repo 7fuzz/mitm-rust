@@ -19,7 +19,7 @@ use crate::features::request_editor::run_list::RunDetails;
 use crate::widgets::message_pane::PaneState;
 use mitm_core::db::Db;
 
-pub use curl_import::{show as show_curl_import, CurlImport};
+pub use curl_import::{show as show_curl_import, CurlImport, CurlTarget};
 pub use commands::{handle, Cmd};
 pub use view::show;
 
