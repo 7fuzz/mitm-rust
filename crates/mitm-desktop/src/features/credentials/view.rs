@@ -17,6 +17,26 @@ use crate::widgets::search::search_field;
 use crate::widgets::section::section_with;
 use mitm_core::db::Db;
 
+#[derive(Clone, Copy)]
+enum CopyFmt { Env, Json, Colon }
+
+fn copy_all(ctx: &egui::Context, entry: &Credential, fmt: CopyFmt) {
+    let pairs: Vec<(&str, &str)> = entry.fields.iter()
+        .filter(|f| f.kind != FieldKind::Totp)
+        .map(|f| (f.key.as_str(), f.value.as_str()))
+        .collect();
+    let text = match fmt {
+        CopyFmt::Env => pairs.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join("\n"),
+        CopyFmt::Json => {
+            let map: serde_json::Map<String, serde_json::Value> =
+                pairs.iter().map(|(k, v)| ((*k).to_string(), serde_json::Value::String((*v).to_string()))).collect();
+            serde_json::to_string_pretty(&serde_json::Value::Object(map)).unwrap_or_default()
+        }
+        CopyFmt::Colon => pairs.iter().map(|(k, v)| format!("{k}: {v}")).collect::<Vec<_>>().join("\n"),
+    };
+    ctx.copy_text(text);
+}
+
 pub fn show(ui: &mut egui::Ui, state: &mut CredentialsState, workspace_id: &str, workspaces: &[Workspace], db: &Db, cmds: &mut Commands) {
     state.sync(db, workspace_id);
     let now = ui.input(|i| i.time);
@@ -283,6 +303,18 @@ fn entry_detail(ui: &mut egui::Ui, state: &mut CredentialsState, db: &Db, now: f
             let armed_id = ui.id().with(("delete_credential", &id));
             if confirm::confirm_button(ui, armed_id, RichText::new(icons::TRASH), "Delete?", "Delete credential") {
                 state.delete(db, &id);
+            }
+            if let Some(entry) = state.entries.iter().find(|e| e.id == id) {
+                let entry = entry.clone();
+                let mut fmt = None;
+                ui.menu_button(icons::COPY, |ui| {
+                    if ui.button("env  KEY=VALUE").clicked() { fmt = Some(CopyFmt::Env); ui.close(); }
+                    if ui.button("json").clicked() { fmt = Some(CopyFmt::Json); ui.close(); }
+                    if ui.button("KEY: VALUE").clicked() { fmt = Some(CopyFmt::Colon); ui.close(); }
+                }).response.on_hover_text("Copy all fields");
+                if let Some(f) = fmt {
+                    copy_all(ui.ctx(), &entry, f);
+                }
             }
         });
     });
