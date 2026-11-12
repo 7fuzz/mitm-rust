@@ -8,6 +8,13 @@ impl MitmCore {
         Ok(())
     }
 
+    pub fn clear_all_traffic_with_progress(&self, on_progress: impl FnMut(u64, u64)) -> Result<(), String> {
+        db::clear_history_with_progress(&self.db, on_progress)?;
+        self.state.reset_history_id();
+        self.event_bus.emit(CoreEvent::TrafficCleared);
+        Ok(())
+    }
+
     pub fn data_counts(&self) -> Result<db::DataCategoryCounts, String> {
         db::get_data_category_counts(&self.db)
     }

@@ -1,3 +1,4 @@
+mod clear_progress;
 mod columns;
 mod commands;
 mod har_export;
@@ -11,6 +12,7 @@ use crate::features::inspector::InspectorState;
 use crate::widgets::tri_state::TriState;
 use mitm_core::db::Db;
 
+pub use clear_progress::show as show_clear_progress;
 pub use columns::{ColumnId, ColumnLayout};
 pub use commands::{handle, poll, Cmd};
 pub use har_export::{show as show_har_export, HarExport};
@@ -113,6 +115,7 @@ pub struct TrafficState {
     /// Rows in the history table, which can be more than the flows loaded here.
     pub stored_count: u64,
     pub har_export: HarExport,
+    pub clearing: Option<std::sync::Arc<clear_progress::ClearProgress>>,
     jobs: commands::TrafficJobs,
     /// Ids whose stored headers match `header_search_key`; summaries are loaded without headers.
     header_matches: HashSet<i64>,
@@ -141,6 +144,7 @@ impl Default for TrafficState {
             containers: Vec::new(),
             stored_count: 0,
             har_export: HarExport::default(),
+            clearing: None,
             jobs: Default::default(),
             header_matches: HashSet::new(),
             header_search_key: None,
