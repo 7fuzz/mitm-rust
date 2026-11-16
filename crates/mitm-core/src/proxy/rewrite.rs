@@ -22,6 +22,13 @@ fn parse_path_from_url(url_str: &str) -> String {
     }
 }
 
+/// The value for a `Host` header targeting `uri`: host plus any explicit port, without userinfo.
+pub(crate) fn host_header_value(uri: &Uri) -> Option<String> {
+    let authority = uri.authority()?.as_str();
+    let host_and_port = authority.rsplit('@').next().unwrap_or(authority);
+    Some(host_and_port.to_string())
+}
+
 /// The text with the rule's pattern replaced. An invalid regex leaves it unchanged.
 pub fn replace_in(rule: &RewriteRule, text: &str) -> String {
     if rule.is_regex {
@@ -230,9 +237,10 @@ pub async fn apply_request_rewrite_pipeline(
                             if let Ok(parsed_uri) = url.parse::<Uri>() {
                                 if let Some(h) = parsed_uri.host() {
                                     *host = h.to_string();
+                                    let host_header = host_header_value(&parsed_uri).unwrap_or_else(|| h.to_string());
                                     for (k, v) in headers.iter_mut() {
                                         if k.eq_ignore_ascii_case("host") {
-                                            *v = h.to_string();
+                                            *v = host_header;
                                             break;
                                         }
                                     }
@@ -274,9 +282,10 @@ pub async fn apply_request_rewrite_pipeline(
                             if let Ok(parsed_uri) = url.parse::<Uri>() {
                                 if let Some(h) = parsed_uri.host() {
                                     *host = h.to_string();
+                                    let host_header = host_header_value(&parsed_uri).unwrap_or_else(|| h.to_string());
                                     for (k, v) in headers.iter_mut() {
                                         if k.eq_ignore_ascii_case("host") {
-                                            *v = h.to_string();
+                                            *v = host_header;
                                             break;
                                         }
                                     }
@@ -524,6 +533,38 @@ pub async fn apply_response_rewrite_pipeline(
 
 #[cfg(test)]
 mod tests {
+    use super::host_header_value;
+
+    fn host_header(url: &str) -> Option<String> {
+        host_header_value(&url.parse().unwrap())
+    }
+
+    #[test]
+    fn host_header_keeps_explicit_port() {
+        assert_eq!(host_header("http://localhost:3005/login").as_deref(), Some("localhost:3005"));
+        assert_eq!(host_header("https://example.com:8443/x").as_deref(), Some("example.com:8443"));
+    }
+
+    #[test]
+    fn host_header_omits_port_when_url_has_none() {
+        assert_eq!(host_header("https://example.com/x").as_deref(), Some("example.com"));
+    }
+
+    #[test]
+    fn host_header_strips_userinfo() {
+        assert_eq!(host_header("http://user:pw@example.com:81/x").as_deref(), Some("example.com:81"));
+    }
+
+    #[test]
+    fn host_header_keeps_ipv6_brackets() {
+        assert_eq!(host_header("http://[::1]:3005/x").as_deref(), Some("[::1]:3005"));
+    }
+
+    #[test]
+    fn host_header_none_for_origin_form() {
+        assert_eq!(host_header("/path"), None);
+    }
+
     use super::*;
 
     fn rule(action: &str, target: &str, pattern: &str, replacement: &str, is_regex: bool) -> RewriteRule {

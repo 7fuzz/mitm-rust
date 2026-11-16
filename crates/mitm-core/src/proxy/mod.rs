@@ -598,7 +598,7 @@ async fn handle_http(
     };
 
     let final_host = match final_req_url.parse::<hyper::Uri>() {
-        Ok(u) => u.host().unwrap_or(&host).to_string(),
+        Ok(u) => rewrite::host_header_value(&u).unwrap_or_else(|| host.clone()),
         Err(_) => host.clone(),
     };
     let final_path = parse_path_from_url(&final_req_url);
