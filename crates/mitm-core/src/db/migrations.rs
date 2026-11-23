@@ -172,6 +172,12 @@ pub const MIGRATIONS: &[MigrationSpec] = &[
         sql: include_str!("../../migrations/20261024_0027_container_and_run.sql"),
         after: None,
     },
+    MigrationSpec {
+        version: 28,
+        name: "20261124_0028_request_examples",
+        sql: include_str!("../../migrations/20261124_0028_request_examples.sql"),
+        after: None,
+    },
 ];
 
 pub fn run_all(event_bus: Option<&EventBus>, conn: &Connection) -> Result<(), String> {

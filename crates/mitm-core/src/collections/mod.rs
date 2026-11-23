@@ -1,3 +1,4 @@
+pub mod examples;
 pub mod execute;
 pub mod preview;
 
