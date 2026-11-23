@@ -1,12 +1,14 @@
 mod commands;
 mod docs;
 mod editor;
+mod examples;
 mod extract_modal;
 mod tree;
 mod view;
 
 use std::collections::{HashMap, HashSet};
 use serde::{Deserialize, Serialize};
+use mitm_core::collections::examples::{self as core_examples, RequestExample};
 use mitm_core::collections::execute::ExecutionResult;
 use mitm_core::http::curl::ParsedCurl;
 use mitm_core::collections::preview::RequestPreview;
@@ -41,6 +43,12 @@ pub enum DocsMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DrawerTab {
+    Runs,
+    Examples,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PreviewMode {
     Request,
     FullUrl,
@@ -53,6 +61,19 @@ pub enum TreeEdit {
     NewRequest { collection_id: String },
     RenameFolder { id: String },
     RenameRequest { id: String },
+}
+
+pub enum ExampleTarget {
+    FromRun { history_id: i64 },
+    Existing { id: String },
+}
+
+pub struct ExampleDraft {
+    pub request_id: String,
+    pub target: ExampleTarget,
+    pub name: String,
+    pub description: String,
+    pub focus: bool,
 }
 
 pub struct ExtractModal {
@@ -88,6 +109,9 @@ pub enum CollectionsCmd {
     ClearRuns(String),
     SaveExtractRules { request_id: String, rules: Vec<ExtractRuleItem> },
     ImportCurl(ParsedCurl),
+    SaveExample { history_id: i64, name: String, description: String },
+    UpdateExample { request_id: String, id: String, name: String, description: String },
+    DeleteExample { request_id: String, id: String },
 }
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -123,6 +147,10 @@ pub struct CollectionsState {
     pub latest: HashMap<String, ExecutionResult>,
     pub runs: HashMap<String, Vec<RequestHistoryItem>>,
     pub selected_run: HashMap<String, i64>,
+    pub drawer_tab: DrawerTab,
+    pub examples: HashMap<String, Vec<RequestExample>>,
+    pub selected_example: HashMap<String, String>,
+    pub example_draft: Option<ExampleDraft>,
     pub response_pane: PaneState,
     pub run_details: RunDetails,
     pub extract_modal: Option<ExtractModal>,
@@ -150,6 +178,10 @@ impl Default for CollectionsState {
             latest: HashMap::new(),
             runs: HashMap::new(),
             selected_run: HashMap::new(),
+            drawer_tab: DrawerTab::Runs,
+            examples: HashMap::new(),
+            selected_example: HashMap::new(),
+            example_draft: None,
             response_pane: PaneState::default(),
             run_details: RunDetails::default(),
             extract_modal: None,
@@ -271,6 +303,15 @@ impl CollectionsState {
     pub fn reload_runs(&mut self, id: &str, db: &Db) {
         let runs = core_collections::get_request_histories_db(db, id).unwrap_or_default();
         self.runs.insert(id.to_string(), runs);
+        self.reload_examples(id, db);
+    }
+
+    pub fn reload_examples(&mut self, id: &str, db: &Db) {
+        let examples = core_examples::get_examples_db(db, id).unwrap_or_default();
+        if self.selected_example.get(id).is_some_and(|sel| !examples.iter().any(|e| e.id == *sel)) {
+            self.selected_example.remove(id);
+        }
+        self.examples.insert(id.to_string(), examples);
     }
 
     pub fn start_run(&mut self, id: &str, db: &Db) -> bool {
@@ -284,6 +325,7 @@ impl CollectionsState {
             self.latest.insert(id.to_string(), result);
         }
         self.selected_run.remove(id);
+        self.selected_example.remove(id);
         self.reload_runs(id, db);
     }
 

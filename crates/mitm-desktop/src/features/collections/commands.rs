@@ -1,8 +1,9 @@
 use crate::app::command::AppCommand;
 use crate::app::cx::Cx;
 use mitm_core::collections::preview::preview_request_db;
+use mitm_core::collections::examples as core_examples;
 use mitm_core::collections::{self as core_collections, Collection};
-use super::{find_folder, folder_contains, request_name, CollectionsCmd, CollectionsState, SaveTarget};
+use super::{find_folder, DrawerTab, folder_contains, request_name, CollectionsCmd, CollectionsState, SaveTarget};
 
 impl From<CollectionsCmd> for AppCommand {
     fn from(cmd: CollectionsCmd) -> Self {
@@ -136,6 +137,23 @@ impl CollectionsState {
                     cx.report(saved);
                 }
             }
+            CollectionsCmd::SaveExample { history_id, name, description } => {
+                let saved = core_examples::save_example_from_run_db(db, history_id, name, non_empty(description));
+                if let Ok(example) = &saved {
+                    self.drawer_tab = DrawerTab::Examples;
+                    self.prefs.history_open = true;
+                    self.reload_examples(&example.request_id, db);
+                }
+                cx.report(saved);
+            }
+            CollectionsCmd::UpdateExample { request_id, id, name, description } => {
+                cx.report(core_examples::update_example_db(db, &id, &name, non_empty(description).as_deref()));
+                self.reload_examples(&request_id, db);
+            }
+            CollectionsCmd::DeleteExample { request_id, id } => {
+                cx.report(core_examples::delete_example_db(db, &id));
+                self.reload_examples(&request_id, db);
+            }
             CollectionsCmd::SaveExtractRules { request_id, rules } => {
                 self.flush(db);
                 if let Some(open) = self.open.iter_mut().find(|r| r.id == request_id) {
@@ -149,4 +167,9 @@ impl CollectionsState {
             }
         }
     }
+}
+
+fn non_empty(text: String) -> Option<String> {
+    let trimmed = text.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
