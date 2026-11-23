@@ -6,7 +6,7 @@ use crate::ui::theme::{self, Tone};
 use crate::widgets::confirm::confirm_button;
 use crate::widgets::pills::method_text;
 use crate::widgets::split;
-use super::{editor, extract_modal, tree, CollectionsCmd, CollectionsState};
+use super::{editor, examples, extract_modal, tree, CollectionsCmd, CollectionsState, DrawerTab, ExampleDraft, ExampleTarget};
 use crate::ui::icons;
 use crate::widgets::button::icon_button;
 use crate::widgets::section::section_with;
@@ -48,6 +48,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut CollectionsState, cmds: &mut Commands
     });
 
     extract_modal::show(ui.ctx(), state, cmds);
+    examples::show_modal(ui.ctx(), state, cmds);
 }
 
 fn tab_strip(ui: &mut egui::Ui, state: &CollectionsState, cmds: &mut Commands) {
@@ -97,8 +98,22 @@ fn response(ui: &mut egui::Ui, state: &mut CollectionsState, request_id: &str, c
         .unwrap_or(0);
     let run = runs.get(run_index);
 
-    let data = match (run, latest) {
-        (Some(run), _) => Some(ResponseData {
+    let example = state
+        .selected_example
+        .get(request_id)
+        .and_then(|id| state.examples.get(request_id)?.iter().find(|e| e.id == *id));
+
+    let data = match (example, run, latest) {
+        (Some(example), _, _) => Some(ResponseData {
+            cache_key: examples::cache_key(example),
+            status_code: example.status_code,
+            status_text: &example.name,
+            duration_ms: example.duration_ms,
+            size: example.response_body.as_deref().map_or(0, str::len) as u64,
+            headers: header_pairs(&example.response_headers),
+            body: example.response_body.as_deref().unwrap_or_default(),
+        }),
+        (None, Some(run), _) => Some(ResponseData {
             cache_key: run.id as u64,
             status_code: run.status_code,
             status_text: latest.filter(|l| l.history_id == run.id).map_or("", |l| l.status_text.as_str()),
@@ -107,7 +122,7 @@ fn response(ui: &mut egui::Ui, state: &mut CollectionsState, request_id: &str, c
             headers: header_pairs(&run.response_headers),
             body: run.response_body(),
         }),
-        (None, Some(latest)) => Some(ResponseData {
+        (None, None, Some(latest)) => Some(ResponseData {
             cache_key: latest.history_id as u64,
             status_code: latest.status_code,
             status_text: &latest.status_text,
@@ -116,17 +131,45 @@ fn response(ui: &mut egui::Ui, state: &mut CollectionsState, request_id: &str, c
             headers: header_pairs(&latest.response_headers),
             body: &latest.response_body,
         }),
-        (None, None) => None,
+        (None, None, None) => None,
     };
-    let exchange = run.map(Run::exchange);
-    let older_run = run.filter(|_| run_index > 0).map(|r| (runs.len() - run_index, local_time(r.executed_at_ms)));
+    let exchange = match example {
+        Some(example) => Some(examples::exchange(example)),
+        None => run.map(Run::exchange),
+    };
+    let older_run = run.filter(|_| example.is_none() && run_index > 0).map(|r| (runs.len() - run_index, local_time(r.executed_at_ms)));
+    let example_label = example.map(|e| e.name.clone());
+    let saveable = match (example, run, latest) {
+        (Some(_), _, _) => None,
+        (None, Some(run), _) => Some((run.id, run.status_code)),
+        (None, None, Some(latest)) => Some((latest.history_id, latest.status_code)),
+        (None, None, None) => None,
+    };
     let mut show_latest = false;
+    let mut new_draft = None;
 
     let mut history_open = state.prefs.history_open;
     let mut stacked = state.prefs.stacked;
     let save = response_panel::show(ui, "collections_response", &mut state.response_pane, data, None, exchange.as_ref(), |ui| {
         response_panel::history_toggle(ui, &mut history_open);
         response_panel::stack_toggle(ui, &mut stacked);
+        if let Some((history_id, status_code)) = saveable {
+            if ui.small_button("Save as example").on_hover_text("Keep this response as a named example").clicked() {
+                new_draft = Some(ExampleDraft {
+                    request_id: request_id.to_string(),
+                    target: ExampleTarget::FromRun { history_id },
+                    name: examples::suggested_name(status_code).to_string(),
+                    description: String::new(),
+                    focus: true,
+                });
+            }
+        }
+        if let Some(label) = &example_label {
+            if ui.small_button("Latest").on_hover_text("Back to the latest run").clicked() {
+                show_latest = true;
+            }
+            ui.label(RichText::new(format!("Example · {label}")).color(theme::color(ui, Tone::Warn)).small());
+        }
         if let Some((number, time)) = &older_run {
             if ui.small_button("Latest").on_hover_text("Show the latest run").clicked() {
                 show_latest = true;
@@ -136,8 +179,12 @@ fn response(ui: &mut egui::Ui, state: &mut CollectionsState, request_id: &str, c
     });
     state.prefs.history_open = history_open;
     state.prefs.stacked = stacked;
+    if new_draft.is_some() {
+        state.example_draft = new_draft;
+    }
     if show_latest {
         state.selected_run.remove(request_id);
+        state.selected_example.remove(request_id);
     }
     if let Some(save) = save {
         cmds.push(AppCommand::SaveBody(save));
@@ -145,12 +192,30 @@ fn response(ui: &mut egui::Ui, state: &mut CollectionsState, request_id: &str, c
 }
 
 fn history_drawer(ui: &mut egui::Ui, state: &mut CollectionsState, request_id: &str, cmds: &mut Commands) {
-    let runs = state.runs.get(request_id).map(Vec::as_slice).unwrap_or_default();
+    let run_count = state.runs.get(request_id).map_or(0, Vec::len);
+    let example_count = state.examples.get(request_id).map_or(0, Vec::len);
 
-    section_with(ui, &format!("Run history · {}", runs.len()), |ui| {
-        if icon_button(ui, icons::X, "Close run history").clicked() {
+    section_with(ui, "History", |ui| {
+        if icon_button(ui, icons::X, "Close history").clicked() {
             state.prefs.history_open = false;
         }
+    });
+    ui.horizontal(|ui| {
+        ui.selectable_value(&mut state.drawer_tab, DrawerTab::Runs, format!("Runs · {run_count}"));
+        ui.selectable_value(&mut state.drawer_tab, DrawerTab::Examples, format!("Examples · {example_count}"));
+    });
+    ui.add_space(4.0);
+
+    match state.drawer_tab {
+        DrawerTab::Runs => runs_list(ui, state, request_id, cmds),
+        DrawerTab::Examples => examples::list(ui, state, request_id, cmds),
+    }
+}
+
+fn runs_list(ui: &mut egui::Ui, state: &mut CollectionsState, request_id: &str, cmds: &mut Commands) {
+    let runs = state.runs.get(request_id).map(Vec::as_slice).unwrap_or_default();
+
+    ui.horizontal(|ui| {
         let confirm_id = ui.id().with(("clear_runs", request_id));
         let hover = "Delete all recorded runs of this request";
         if !runs.is_empty() && confirm_button(ui, confirm_id, RichText::new(icons::TRASH), "Clear all?", hover) {
@@ -158,8 +223,12 @@ fn history_drawer(ui: &mut egui::Ui, state: &mut CollectionsState, request_id: &
         }
     });
 
-    let selected = state.selected_run.get(request_id).copied().or_else(|| runs.first().map(|r| r.id));
+    let selected = match state.selected_example.contains_key(request_id) {
+        true => None,
+        false => state.selected_run.get(request_id).copied().or_else(|| runs.first().map(|r| r.id)),
+    };
     if let Some(RunAction::Select(run_id)) = run_list::show(ui, "collections_runs", runs, selected, false, &mut state.run_details) {
+        state.selected_example.remove(request_id);
         let newest = runs.first().is_some_and(|r| r.id == run_id);
         if newest {
             state.selected_run.remove(request_id);
