@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS request_examples (
     status_code INTEGER NOT NULL,
     response_headers_json TEXT NOT NULL DEFAULT '[]',
     response_body TEXT,
+    duration_ms INTEGER NOT NULL DEFAULT 0,
     created_at_ms INTEGER NOT NULL
 );
 

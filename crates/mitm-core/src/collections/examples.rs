@@ -19,6 +19,7 @@ pub struct RequestExample {
     pub status_code: u16,
     pub response_headers: Vec<HeaderItem>,
     pub response_body: Option<String>,
+    pub duration_ms: u64,
     pub created_at_ms: i64,
 }
 
@@ -26,7 +27,7 @@ pub fn get_examples_db(db: &Db, request_id: &str) -> Result<Vec<RequestExample>,
     let conn = db.conn().map_err(|e| e.to_string())?;
     let mut stmt = conn
         .prepare(
-            "SELECT id, request_id, name, description, method, url, request_headers_json, request_body, status_code, response_headers_json, response_body, created_at_ms
+            "SELECT id, request_id, name, description, method, url, request_headers_json, request_body, status_code, response_headers_json, response_body, duration_ms, created_at_ms
              FROM request_examples WHERE request_id = ? ORDER BY created_at_ms ASC, rowid ASC",
         )
         .map_err(|e| e.to_string())?;
@@ -46,7 +47,8 @@ pub fn get_examples_db(db: &Db, request_id: &str) -> Result<Vec<RequestExample>,
                 status_code: row.get(8)?,
                 response_headers: serde_json::from_str(&response_headers).unwrap_or_default(),
                 response_body: row.get(10)?,
-                created_at_ms: row.get(11)?,
+                duration_ms: row.get::<_, i64>(11)?.max(0) as u64,
+                created_at_ms: row.get(12)?,
             })
         })
         .map_err(|e| e.to_string())?
@@ -67,8 +69,8 @@ pub fn save_example_from_run_db(
     let inserted = conn
         .execute(
             "INSERT INTO request_examples
-                (id, request_id, name, description, method, url, request_headers_json, request_body, status_code, response_headers_json, response_body, created_at_ms)
-             SELECT ?, request_id, ?, ?, method, url, request_headers_json, request_body, status_code, response_headers_json, response_body, ?
+                (id, request_id, name, description, method, url, request_headers_json, request_body, status_code, response_headers_json, response_body, duration_ms, created_at_ms)
+             SELECT ?, request_id, ?, ?, method, url, request_headers_json, request_body, status_code, response_headers_json, response_body, duration_ms, ?
              FROM request_histories WHERE id = ?",
             params![id, name, description, super::now_ms(), history_id],
         )
@@ -139,6 +141,7 @@ mod tests {
         assert_eq!(example.name, "Success");
         assert_eq!(example.description.as_deref(), Some("Happy path"));
         assert_eq!(example.status_code, 200);
+        assert_eq!(example.duration_ms, 5);
         assert_eq!(example.response_body.as_deref(), Some("{\"ok\":true}"));
 
         db.conn().unwrap().execute("DELETE FROM request_histories", []).unwrap();
