@@ -2,6 +2,7 @@
 //! Use them sparingly: compact controls and state only, never in front of a labelled button or menu item.
 #![allow(dead_code)] // the set we draw from, not a list of glyphs in use
 
+pub const BOOKMARK_SIMPLE: &str = "\u{E0E2}";
 pub const ARROW_BEND_UP_RIGHT: &str = "\u{E026}";
 pub const ARROW_CLOCKWISE: &str = "\u{E036}";
 pub const ARROW_DOWN_LEFT: &str = "\u{E040}";
