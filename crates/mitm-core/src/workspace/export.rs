@@ -1,12 +1,13 @@
 use std::collections::{HashMap, HashSet};
 use rusqlite::params;
 
+use crate::collections::examples::{get_workspace_examples_db, RequestExample};
 use crate::collections::{get_collections_db, CollectionTreeItem, RequestItem};
 use crate::http::body::{MultipartBodySpec, MultipartFieldSpec, UrlEncodedParamSpec};
 use crate::repeater::{HeaderItem, ParamItem};
 use crate::workspace::get_workspace_environments_db;
 use super::file::{
-    make_ref, Body, ExportOptions, CollectionEntry, EnvironmentEntry, ExtractEntry, ExtractSource, FormField, FormFieldType, KeyValue,
+    make_ref, Body, ExampleEntry, ExportOptions, CollectionEntry, EnvironmentEntry, ExtractEntry, ExtractSource, FormField, FormFieldType, KeyValue,
     RequestEntry, VariableEntry, WorkspaceFile, WorkspaceInfo,
 };
 use crate::db::Db;
@@ -37,7 +38,8 @@ pub fn export_workspace_json_db(
 
     let tree = get_collections_db(db, workspace_id)?;
     let refs = step_refs(&tree);
-    file.collections = tree.iter().map(|node| collection_entry(node, &refs)).collect();
+    let examples = get_workspace_examples_db(db, workspace_id)?;
+    file.collections = tree.iter().map(|node| collection_entry(node, &refs, &examples)).collect();
     (file.vaults, file.credentials_sealed) =
         crate::credentials::export_credentials(db, workspace_id, credentials_passphrase, options.include_auto)?;
 
@@ -79,16 +81,18 @@ fn step_refs(tree: &[CollectionTreeItem]) -> HashMap<String, String> {
         .collect()
 }
 
-fn collection_entry(node: &CollectionTreeItem, refs: &HashMap<String, String>) -> CollectionEntry {
+type Examples = HashMap<String, Vec<RequestExample>>;
+
+fn collection_entry(node: &CollectionTreeItem, refs: &HashMap<String, String>, examples: &Examples) -> CollectionEntry {
     CollectionEntry {
         name: node.name.clone(),
         description: non_empty(node.description.clone()),
-        requests: node.requests.iter().map(|r| request_entry(r, refs)).collect(),
-        collections: node.children.iter().map(|c| collection_entry(c, refs)).collect(),
+        requests: node.requests.iter().map(|r| request_entry(r, refs, examples)).collect(),
+        collections: node.children.iter().map(|c| collection_entry(c, refs, examples)).collect(),
     }
 }
 
-fn request_entry(req: &RequestItem, refs: &HashMap<String, String>) -> RequestEntry {
+fn request_entry(req: &RequestItem, refs: &HashMap<String, String>, examples: &Examples) -> RequestEntry {
     let steps = |ids: &[String]| ids.iter().filter_map(|id| refs.get(id).cloned()).collect();
     RequestEntry {
         reference: refs.get(&req.id).cloned(),
@@ -113,6 +117,23 @@ fn request_entry(req: &RequestItem, refs: &HashMap<String, String>) -> RequestEn
             .collect(),
         before: steps(&req.pre_requests),
         after: steps(&req.post_requests),
+        examples: examples.get(&req.id).map(|list| list.iter().map(example_entry).collect()).unwrap_or_default(),
+    }
+}
+
+fn example_entry(example: &RequestExample) -> ExampleEntry {
+    let rows = |headers: &[HeaderItem]| headers.iter().filter(|h| !blank(&h.key, &h.value)).map(header_entry).collect();
+    ExampleEntry {
+        name: example.name.clone(),
+        description: non_empty(example.description.clone()),
+        method: example.method.to_uppercase(),
+        url: example.url.clone(),
+        request_headers: rows(&example.request_headers),
+        request_body: non_empty(example.request_body.clone()),
+        status: example.status_code,
+        headers: rows(&example.response_headers),
+        body: non_empty(example.response_body.clone()),
+        duration_ms: example.duration_ms,
     }
 }
 

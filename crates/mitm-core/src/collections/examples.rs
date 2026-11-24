@@ -1,4 +1,5 @@
-use rusqlite::{params, OptionalExtension};
+use std::collections::HashMap;
+use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -25,14 +26,29 @@ pub struct RequestExample {
 
 pub fn get_examples_db(db: &Db, request_id: &str) -> Result<Vec<RequestExample>, String> {
     let conn = db.conn().map_err(|e| e.to_string())?;
+    query_examples(&conn, "e.request_id = ?", request_id)
+}
+
+/// Every example of the workspace's requests, grouped by request id.
+pub fn get_workspace_examples_db(db: &Db, workspace_id: &str) -> Result<HashMap<String, Vec<RequestExample>>, String> {
+    let conn = db.conn().map_err(|e| e.to_string())?;
+    let mut grouped: HashMap<String, Vec<RequestExample>> = HashMap::new();
+    let condition = "e.request_id IN (SELECT r.id FROM requests r JOIN collections c ON r.collection_id = c.id WHERE c.workspace_id = ?)";
+    for example in query_examples(&conn, condition, workspace_id)? {
+        grouped.entry(example.request_id.clone()).or_default().push(example);
+    }
+    Ok(grouped)
+}
+
+fn query_examples(conn: &Connection, condition: &str, param: &str) -> Result<Vec<RequestExample>, String> {
     let mut stmt = conn
-        .prepare(
-            "SELECT id, request_id, name, description, method, url, request_headers_json, request_body, status_code, response_headers_json, response_body, duration_ms, created_at_ms
-             FROM request_examples WHERE request_id = ? ORDER BY created_at_ms ASC, rowid ASC",
-        )
+        .prepare(&format!(
+            "SELECT e.id, e.request_id, e.name, e.description, e.method, e.url, e.request_headers_json, e.request_body, e.status_code, e.response_headers_json, e.response_body, e.duration_ms, e.created_at_ms
+             FROM request_examples e WHERE {condition} ORDER BY e.created_at_ms ASC, e.rowid ASC"
+        ))
         .map_err(|e| e.to_string())?;
     let examples = stmt
-        .query_map([request_id], |row| {
+        .query_map([param], |row| {
             let request_headers: String = row.get(6)?;
             let response_headers: String = row.get(9)?;
             Ok(RequestExample {
@@ -55,6 +71,43 @@ pub fn get_examples_db(db: &Db, request_id: &str) -> Result<Vec<RequestExample>,
         .filter_map(|r| r.ok())
         .collect();
     Ok(examples)
+}
+
+pub(crate) fn insert_example(conn: &Connection, example: &RequestExample) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO request_examples
+            (id, request_id, name, description, method, url, request_headers_json, request_body, status_code, response_headers_json, response_body, duration_ms, created_at_ms)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        params![
+            example.id,
+            example.request_id,
+            example.name,
+            example.description,
+            example.method,
+            example.url,
+            serde_json::to_string(&example.request_headers).unwrap_or_else(|_| "[]".to_string()),
+            example.request_body,
+            example.status_code,
+            serde_json::to_string(&example.response_headers).unwrap_or_else(|_| "[]".to_string()),
+            example.response_body,
+            example.duration_ms as i64,
+            example.created_at_ms,
+        ],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub(crate) fn copy_examples(conn: &Connection, from_request: &str, to_request: &str) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO request_examples
+            (id, request_id, name, description, method, url, request_headers_json, request_body, status_code, response_headers_json, response_body, duration_ms, created_at_ms)
+         SELECT lower(hex(randomblob(16))), ?, name, description, method, url, request_headers_json, request_body, status_code, response_headers_json, response_body, duration_ms, created_at_ms
+         FROM request_examples WHERE request_id = ?",
+        params![to_request, from_request],
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(())
 }
 
 /// Copies a recorded run of the request into a named example that outlives the run history.

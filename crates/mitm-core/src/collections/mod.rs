@@ -495,6 +495,7 @@ pub fn duplicate_request_db(db: &Db, request_id: &str) -> Result<RequestItem, St
     let steps = copy_steps(&conn, request_id, &req.id, &HashMap::new()).map_err(|e| e.to_string())?;
     req.pre_requests = steps.pre;
     req.post_requests = steps.post;
+    examples::copy_examples(&conn, request_id, &req.id)?;
 
     Ok(req)
 }
@@ -537,6 +538,7 @@ pub fn duplicate_collection_db(db: &Db, collection_id: &str) -> Result<String, S
     // Steps between requests of the copied folder point at the copies
     for r in &reqs {
         copy_steps(&conn, &r.0, &copies[&r.0], &copies).map_err(|e| e.to_string())?;
+        examples::copy_examples(&conn, &r.0, &copies[&r.0])?;
     }
 
     Ok(new_col_id)
