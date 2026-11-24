@@ -52,7 +52,29 @@
               { "name": "remember", "value": "true", "enabled": false }
             ]
           },
-          "extract": [{ "variable": "accessToken", "from": "json", "expression": "data.token" }]
+          "extract": [{ "variable": "accessToken", "from": "json", "expression": "data.token" }],
+          "examples": [
+            {
+              "name": "Success response",
+              "description": "Valid credentials",
+              "method": "POST",
+              "url": "http://localhost:3000/auth/login",
+              "requestHeaders": [{ "name": "Content-Type", "value": "application/x-www-form-urlencoded" }],
+              "requestBody": "email=returning.shopper%40example.com&password=secret",
+              "status": 200,
+              "headers": [{ "name": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"data\": { \"token\": \"eyJhbGciOiJIUzI1NiJ9...\" }\n}",
+              "durationMs": 120
+            },
+            {
+              "name": "Wrong password",
+              "method": "POST",
+              "url": "http://localhost:3000/auth/login",
+              "status": 401,
+              "headers": [{ "name": "Content-Type", "value": "application/json" }],
+              "body": "{\n  \"error\": \"invalid_credentials\"\n}"
+            }
+          ]
         },
         {
           "ref": "log-out",

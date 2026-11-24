@@ -778,7 +778,9 @@ mod tests {
         crate::collections::examples::save_example_from_run_db(&db, 1, "Success".to_string(), Some("Valid login".to_string())).unwrap();
 
         let duplicate = crate::collections::duplicate_request_db(&db, &login_id).unwrap();
-        assert_eq!(crate::collections::examples::get_examples_db(&db, &duplicate.id).unwrap()[0].name, "Success");
+        let copied = crate::collections::examples::get_examples_db(&db, &duplicate.id).unwrap();
+        assert!(copied.iter().any(|e| e.name == "Success"));
+        assert!(copied.iter().any(|e| e.name == "Wrong password"), "examples from the file are copied too");
 
         let json = super::super::export::export_workspace_json_db(&db, &first.workspace_id, Default::default(), None).unwrap();
         let second = import_workspace_json_db(&db, &json, None, None, None).unwrap();
