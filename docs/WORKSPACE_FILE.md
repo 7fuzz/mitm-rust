@@ -127,6 +127,7 @@ Collections are folders, and they nest.
 | `ref` | text | A name for this request that `before` and `after` can point at. Unique in the file. |
 | `before` | list of refs | Requests to run first, in order (pre-requests). |
 | `after` | list of refs | Requests to run afterwards (post-requests). |
+| `examples` | list | Saved responses, see below. |
 
 **Name/value rows** are used by `params`, `headers` and urlencoded bodies: `{ "name": "page", "value": "1" }`. Add `"enabled": false` to keep a row but not send it. Rows keep their order, and the same name can appear twice.
 
@@ -153,6 +154,27 @@ The `type` picks the shape:
   - `base64`: `value` is the file's bytes.
 
   `fileName` and `contentType` are optional.
+
+### `examples`
+
+A saved response with the request that got it, like Postman's saved examples:
+
+```json
+{
+  "name": "Success response",
+  "description": "A valid login",
+  "method": "POST",
+  "url": "https://shop.example.com/login",
+  "requestHeaders": [{ "name": "Accept", "value": "*/*" }],
+  "requestBody": "email=a%40b.c",
+  "status": 200,
+  "headers": [{ "name": "Content-Type", "value": "application/json" }],
+  "body": "{ \"token\": \"abc\" }",
+  "durationMs": 120
+}
+```
+
+`name`, `url` and `status` are required; everything else is optional (`method` defaults to `GET`).
 
 ### `extract`
 

@@ -4,7 +4,8 @@ use uuid::Uuid;
 use std::time::{SystemTime, UNIX_EPOCH};
 use crate::http::body::{MultipartBodySpec, MultipartFieldSpec, UrlEncodedParamSpec};
 use crate::repeater::{ExtractRuleItem, HeaderItem, ParamItem};
-use super::file::{self, Body, CollectionEntry, KeyValue, RequestEntry, WorkspaceFile};
+use super::file::{self, Body, CollectionEntry, ExampleEntry, KeyValue, RequestEntry, WorkspaceFile};
+use crate::collections::examples::{insert_example, RequestExample};
 use crate::db::Db;
 use crate::credentials::CredentialError;
 
@@ -522,8 +523,34 @@ impl<'a> FileImport<'a> {
                 ],
             )
             .map_err(|e| e.to_string())?;
+        for example in &entry.examples {
+            insert_example(self.conn, &example_row(&id, example, self.ts))?;
+        }
         self.requests.push((id, entry));
         Ok(())
+    }
+}
+
+fn example_row(request_id: &str, entry: &ExampleEntry, created_at_ms: i64) -> RequestExample {
+    let rows = |rows: &[KeyValue]| -> Vec<HeaderItem> {
+        rows.iter()
+            .map(|h| HeaderItem { id: Uuid::new_v4().to_string(), key: h.name.clone(), value: h.value.clone(), enabled: h.enabled })
+            .collect()
+    };
+    RequestExample {
+        id: Uuid::new_v4().to_string(),
+        request_id: request_id.to_string(),
+        name: entry.name.clone(),
+        description: entry.description.clone(),
+        method: entry.method.to_uppercase(),
+        url: entry.url.clone(),
+        request_headers: rows(&entry.request_headers),
+        request_body: entry.request_body.clone(),
+        status_code: entry.status,
+        response_headers: rows(&entry.headers),
+        response_body: entry.body.clone(),
+        duration_ms: entry.duration_ms,
+        created_at_ms,
     }
 }
 
@@ -729,6 +756,41 @@ mod tests {
     }
 
     const EXAMPLE: &str = include_str!("../../../../examples/online-store.mitm.json");
+
+    #[test]
+    fn examples_survive_export_import_and_duplication() {
+        let (db, dir) = temp_db();
+        let first = import_workspace_json_db(&db, EXAMPLE, None, None, None).unwrap();
+        let login_id: String = db
+            .conn()
+            .unwrap()
+            .query_row("SELECT r.id FROM requests r JOIN collections c ON r.collection_id = c.id WHERE c.workspace_id = ? AND r.name = 'Log in'", [&first.workspace_id], |row| row.get(0))
+            .unwrap();
+        {
+            let conn = db.conn().unwrap();
+            conn.execute(
+                "INSERT INTO request_histories (request_id, method, url, request_headers_json, request_body, status_code, response_headers_json, response_body, duration_ms, executed_at_ms)
+                 VALUES (?, 'POST', 'https://shop.test/login', '[{\"id\":\"1\",\"key\":\"Accept\",\"value\":\"*/*\",\"enabled\":true}]', 'a=b', 200, '[]', '{\"token\":\"t\"}', 7, 1)",
+                [&login_id],
+            )
+            .unwrap();
+        }
+        crate::collections::examples::save_example_from_run_db(&db, 1, "Success".to_string(), Some("Valid login".to_string())).unwrap();
+
+        let duplicate = crate::collections::duplicate_request_db(&db, &login_id).unwrap();
+        assert_eq!(crate::collections::examples::get_examples_db(&db, &duplicate.id).unwrap()[0].name, "Success");
+
+        let json = super::super::export::export_workspace_json_db(&db, &first.workspace_id, Default::default(), None).unwrap();
+        let second = import_workspace_json_db(&db, &json, None, None, None).unwrap();
+        let imported = crate::collections::examples::get_workspace_examples_db(&db, &second.workspace_id).unwrap();
+        let example = imported.values().flatten().find(|e| e.name == "Success").expect("example imported");
+        assert_eq!(example.description.as_deref(), Some("Valid login"));
+        assert_eq!(example.status_code, 200);
+        assert_eq!(example.response_body.as_deref(), Some("{\"token\":\"t\"}"));
+        assert_eq!(example.request_headers[0].key, "Accept");
+        assert_eq!(example.duration_ms, 7);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn workspace_file_imports_environments_requests_and_steps() {
