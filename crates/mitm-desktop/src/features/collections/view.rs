@@ -154,7 +154,7 @@ fn response(ui: &mut egui::Ui, state: &mut CollectionsState, request_id: &str, c
         response_panel::history_toggle(ui, &mut history_open);
         response_panel::stack_toggle(ui, &mut stacked);
         if let Some((history_id, status_code)) = saveable {
-            if ui.small_button("Save as example").on_hover_text("Keep this response as a named example").clicked() {
+            if icon_button(ui, icons::BOOKMARK_SIMPLE, "Save as example").clicked() {
                 new_draft = Some(ExampleDraft {
                     request_id: request_id.to_string(),
                     target: ExampleTarget::FromRun { history_id },
