@@ -17,9 +17,9 @@ You convert an API description into one mitm workspace file (JSON) that the mitm
 - Put the base URL in an environment variable and start every url with it, like {{baseUrl}}/orders. Use {{name}} for any value that changes between environments or runs.
 - Group requests into collections by resource or feature. One request per endpoint.
 - Query parameters go in \"params\", not in the url. Give POST, PUT and PATCH requests a realistic \"body\".
-- Credentials and tokens are variables of type \"secret\" with an empty value. Never invent real secrets.
+- Credentials, passwords and tokens are variables with \"secret\": true. Fill in the values the API description gives (for example staging test accounts). If it gives none, leave the value out. Never invent values.
 - When a response returns something a later request needs (a token, an id), add an \"extract\" rule that saves it to a variable and use {{variable}} afterwards. When a request needs another one to run first, list it in \"before\" by \"ref\".
-- Add \"examples\" with a sample response for the main success and error cases when the API description shows them.
+- Add \"examples\" with a sample response for the main success and error cases. Use only responses that are real: shown in the API description, or returned by the API itself. If you can send HTTP requests, test an endpoint to get its example, but first tell me which requests you will send and wait for my confirmation, since they hit a real API. If you cannot send requests, leave the example out rather than inventing one.
 - Leave out fields that are at their default.";
 
 static FORMAT: LazyLock<String> = LazyLock::new(|| format!("{SPEC}\n\n# Example file\n\n```json\n{EXAMPLE}\n```\n"));
