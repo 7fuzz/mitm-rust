@@ -31,12 +31,13 @@ pub enum Tab {
     Cvss,
     Totp,
     DbViewer,
+    Help,
     /// The traffic inspector detached from Traffic; opened from the inspector, not from panel menus.
     Inspector,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 21] = [
+    pub const ALL: [Tab; 22] = [
         Tab::Traffic,
         Tab::Repeater,
         Tab::Fuzzer,
@@ -58,6 +59,7 @@ impl Tab {
         Tab::Cvss,
         Tab::Totp,
         Tab::DbViewer,
+        Tab::Help,
     ];
 
     pub fn name(&self) -> &'static str {
@@ -83,6 +85,7 @@ impl Tab {
             Tab::Cvss => "CVSS",
             Tab::Totp => "TOTP",
             Tab::DbViewer => "DB Viewer",
+            Tab::Help => "Help",
             Tab::Inspector => "Inspector",
         }
     }
@@ -92,7 +95,7 @@ impl Tab {
         &[Tab::Traffic, Tab::Intercept, Tab::Repeater, Tab::Rewrite, Tab::Fuzzer],
         &[Tab::WebSockets, Tab::Webhooks, Tab::Containers],
         &[Tab::Collections, Tab::Environments, Tab::Credentials],
-        &[Tab::Settings],
+        &[Tab::Help, Tab::Settings],
     ];
 
     /// Utility tabs, in the order they appear under the **Utilities ▸** submenu.
@@ -274,6 +277,7 @@ impl TabViewer<'_> {
             Tab::Cvss => features::utilities::cvss::show(ui, &mut state.cvss),
             Tab::Totp => features::utilities::totp::show(ui, &mut state.totp, cmds),
             Tab::DbViewer => features::utilities::dbviewer::show(ui, &mut state.dbviewer, self.db, || state.credentials.mark_stale()),
+            Tab::Help => features::help::show(ui),
             Tab::Environments => features::environments::show(ui, &mut state.environments, &state.credentials.linked, cmds),
             Tab::Credentials => {
                 features::credentials::show(ui, &mut state.credentials, &state.environments.active_workspace_id, &state.environments.workspaces, self.db, cmds)

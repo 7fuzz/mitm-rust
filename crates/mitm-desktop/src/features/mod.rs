@@ -4,6 +4,7 @@ pub mod credentials;
 pub mod database;
 pub mod environments;
 pub mod fuzzer;
+pub mod help;
 pub mod inspector;
 pub mod intercept;
 pub mod repeater;
