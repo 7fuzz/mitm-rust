@@ -56,15 +56,15 @@ impl Tunnel {
     }
 }
 
-const SECRET_ENV: &str = "DBVIEWER_SSH_SECRET";
+pub const SECRET_ENV: &str = "DBVIEWER_SSH_SECRET";
 
 /// Throwaway helper that ssh runs to read the secret from the environment; removed once ssh is done authenticating.
-struct Askpass {
-    path: std::path::PathBuf,
+pub struct Askpass {
+    pub path: std::path::PathBuf,
 }
 
 impl Askpass {
-    fn create(tag: u16) -> Result<Self> {
+    pub fn create(tag: u16) -> Result<Self> {
         use std::io::Write;
         let path = std::env::temp_dir().join(format!("dbviewer-askpass-{}-{tag}", std::process::id()));
         let mut options = std::fs::OpenOptions::new();

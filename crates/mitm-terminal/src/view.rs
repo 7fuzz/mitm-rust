@@ -235,7 +235,7 @@ mod tests {
     fn renders_a_frame_and_sizes_the_pty_to_the_panel() {
         let ctx = egui::Context::default();
         let args = ["-c".to_string(), "printf hi; sleep 2".to_string()];
-        let mut session = Session::spawn("t".into(), "sh", &args, 100, ctx.clone()).unwrap();
+        let mut session = Session::spawn("t".into(), "sh", &args, &[], 100, ctx.clone()).unwrap();
         let theme = Theme::default();
         let font = FontId::monospace(14.0);
         let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
