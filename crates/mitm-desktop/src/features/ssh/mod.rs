@@ -29,7 +29,7 @@ struct OpenSession {
 
 #[derive(Default)]
 pub struct SshState {
-    servers: Vec<Server>,
+    pub servers: Vec<Server>,
     loaded: bool,
     sessions: Vec<OpenSession>,
     active: Option<u64>,
@@ -40,12 +40,14 @@ pub struct SshState {
     unlock_password: String,
     unlock_error: Option<String>,
     unlocked: bool,
+    pending_connect: Option<String>,
     pub prefs: SshPrefs,
 }
 
 /// Unlocking here changes what the Credentials tab should show, so `on_unlock` lets the caller refresh it.
 pub fn show(ui: &mut egui::Ui, state: &mut SshState, db: &Db, on_unlock: impl FnOnce()) {
     state.load(db);
+    state.connect_pending(ui.ctx());
     egui::Panel::left("ssh_sidebar")
         .resizable(true)
         .default_size(240.0)
@@ -74,6 +76,22 @@ impl SshState {
                 self.loaded = true;
             }
             Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// Asks for a server to be opened as soon as the list is available; `None` just shows the panel.
+    pub fn connect_to(&mut self, name: Option<String>) {
+        self.pending_connect = name;
+    }
+
+    fn connect_pending(&mut self, ctx: &egui::Context) {
+        if !self.loaded {
+            return;
+        }
+        let Some(name) = self.pending_connect.take() else { return };
+        match self.servers.iter().find(|s| s.name.eq_ignore_ascii_case(&name)).cloned() {
+            Some(server) => self.open(ctx, &server),
+            None => self.error = Some(format!("No server named \"{name}\"")),
         }
     }
 
@@ -251,5 +269,18 @@ mod tests {
         let widths: Vec<f32> = (0..6).map(|i| frame(&ctx, &mut state, &db, 60.0 + i as f32 * 20.0)).collect();
         assert!(widths.windows(2).all(|w| (w[0] - w[1]).abs() < 0.5), "{widths:?}");
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_requested_server_waits_for_the_list_and_unknown_names_are_reported() {
+        let ctx = egui::Context::default();
+        let mut state = SshState::default();
+        state.connect_to(Some("ghost".into()));
+        state.connect_pending(&ctx);
+        assert!(state.error.is_none() && state.pending_connect.is_some());
+        state.loaded = true;
+        state.connect_pending(&ctx);
+        assert!(state.error.as_deref().unwrap().contains("ghost"));
+        assert!(state.pending_connect.is_none());
     }
 }

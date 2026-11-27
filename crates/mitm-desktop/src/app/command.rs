@@ -15,6 +15,7 @@ pub enum AppCommand {
     OpenPalette,
     ToggleQuickVariables,
     OpenTab(Tab),
+    SshConnect(String),
     DetachInspector(bool),
     OpenSettings(crate::features::settings::SettingsSection),
     FocusTabAt(usize),
