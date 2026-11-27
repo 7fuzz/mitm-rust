@@ -13,6 +13,7 @@ pub enum Tab {
     Traffic,
     Repeater,
     Fuzzer,
+    Compare,
     Intercept,
     Rewrite,
     Collections,
@@ -37,10 +38,11 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 22] = [
+    pub const ALL: [Tab; 23] = [
         Tab::Traffic,
         Tab::Repeater,
         Tab::Fuzzer,
+        Tab::Compare,
         Tab::Intercept,
         Tab::Rewrite,
         Tab::Collections,
@@ -67,6 +69,7 @@ impl Tab {
             Tab::Traffic => "Traffic",
             Tab::Repeater => "Repeater",
             Tab::Fuzzer => "Fuzzer",
+            Tab::Compare => "Compare",
             Tab::Intercept => "Intercept",
             Tab::Rewrite => "Rewrite",
             Tab::Collections => "Collections",
@@ -92,7 +95,7 @@ impl Tab {
 
     /// The non-utility tabs as menus list them, a separator between groups.
     pub const GROUPS: &'static [&'static [Tab]] = &[
-        &[Tab::Traffic, Tab::Intercept, Tab::Repeater, Tab::Rewrite, Tab::Fuzzer],
+        &[Tab::Traffic, Tab::Intercept, Tab::Repeater, Tab::Rewrite, Tab::Fuzzer, Tab::Compare],
         &[Tab::WebSockets, Tab::Webhooks, Tab::Containers],
         &[Tab::Collections, Tab::Environments, Tab::Credentials],
         &[Tab::Help, Tab::Settings],
@@ -262,6 +265,7 @@ impl TabViewer<'_> {
                 }
             }
             Tab::Fuzzer => features::fuzzer::show(ui, &mut state.fuzzer, cmds),
+            Tab::Compare => features::compare::show(ui, &state.compare, cmds),
             Tab::Intercept => features::intercept::show(ui, &mut state.intercept, &state.proxy.listeners, &state.traffic.containers, cmds),
             Tab::Rewrite => features::rewrite::show(ui, &mut state.rewrite, &state.proxy.listeners, &state.traffic.containers, self.db, cmds),
             Tab::Collections => features::collections::show(ui, &mut state.collections, cmds),

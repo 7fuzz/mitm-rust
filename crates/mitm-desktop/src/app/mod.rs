@@ -23,6 +23,7 @@ use mitm_core::collections::execute::ExecutionResult;
 use mitm_core::http::RunError;
 use mitm_core::repeater::RepeaterExecutionResult;
 use crate::features::collections::CollectionsCmd;
+use crate::features::compare::{Cmd, Entry};
 use crate::features::repeater::CurlTarget;
 use crate::features::request_editor::captured::CapturedRequest;
 use crate::features::environments::{self, QuickVarScope};
@@ -190,6 +191,19 @@ impl MitmApp {
                     dock::open_tab(&mut self.dock, Tab::Repeater);
                 }
             }
+            AppCommand::SendFlowToCompare(id, slot) => {
+                if let Some(flow) = self.state.traffic.flow(id) {
+                    let detail = mitm_core::db::get_history_detail(db, id).ok().flatten();
+                    let exchange = crate::util::copy::Exchange::from_flow(flow, detail.as_ref());
+                    self.state.compare.apply(Cmd::Set(slot, Entry::new(exchange)));
+                    dock::open_tab(&mut self.dock, Tab::Compare);
+                }
+            }
+            AppCommand::SendToCompare(slot, exchange) => {
+                self.state.compare.apply(Cmd::Set(slot, Entry::new(exchange)));
+                dock::open_tab(&mut self.dock, Tab::Compare);
+            }
+            AppCommand::Compare(cmd) => self.state.compare.apply(cmd),
             AppCommand::SendFlowToFuzzer(id) => {
                 if let Some(flow) = self.state.traffic.flow(id).cloned() {
                     let detail = mitm_core::db::get_history_detail(db, id).ok().flatten();
@@ -375,7 +389,7 @@ impl eframe::App for MitmApp {
         palette::show(ui.ctx(), &mut self.palette, &self.state, &mut self.cmds);
         crate::features::repeater::show_curl_import(ui.ctx(), &mut self.state.repeater.curl_import, &mut self.cmds);
         let now = ui.input(|i| i.time);
-        environments::show_quick_vars(ui.ctx(), &mut self.state.environments, now);
+        environments::show_quick_vars(ui.ctx(), &mut self.state.environments, &mut self.cmds, now);
         let workspace = self.state.environments.active_workspace().map(|w| (w.id.clone(), w.name.clone())).unwrap_or_default();
         environments::show_export(ui.ctx(), &mut self.state.environments.export, &mut self.cmds);
         crate::features::traffic::show_clear_progress(ui.ctx(), &self.state.traffic.clearing);

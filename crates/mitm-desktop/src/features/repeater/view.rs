@@ -80,6 +80,7 @@ fn response(ui: &mut egui::Ui, state: &mut RepeaterState, tab_id: &str, cmds: &m
     let save = response_panel::show(ui, "repeater_response", &mut state.response_pane, data, Some(&editor), exchange.as_ref(), |ui| {
         response_panel::history_toggle(ui, &mut history_open);
         response_panel::stack_toggle(ui, &mut stacked);
+        crate::features::compare::send_menu(ui, cmds, exchange.as_ref());
         if executing {
             ui.spinner();
         }

@@ -40,6 +40,7 @@ pub struct AppState {
     pub hashing: HashingState,
     pub hmac_tool: HmacToolState,
     pub json_diff: JsonDiffState,
+    pub compare: crate::features::compare::CompareState,
     pub json_tools: JsonToolsState,
     pub markdown: MarkdownState,
     pub totp: TotpState,

@@ -5,6 +5,7 @@ use mitm_core::collections::CollectionTreeItem;
 use mitm_core::proxy::history::HistoryEntry;
 use crate::app::command::{AppCommand, Commands};
 use crate::features::collections::SaveTarget;
+use crate::features::compare::Slot;
 use crate::util::format::{format_bytes, format_duration, local_clock};
 use crate::ui::theme::{self, Tone};
 use crate::widgets::copy_menu;
@@ -330,6 +331,11 @@ fn column_menu(ui: &mut egui::Ui, layout: &mut ColumnLayout, clicked: Option<Col
 pub fn flow_menu(ui: &mut egui::Ui, flow: &HistoryEntry, folders: &[CollectionTreeItem], cmds: &mut Commands) {
     menu_item(ui, "Send to Repeater", AppCommand::SendFlowToRepeater(flow.id), cmds);
     menu_item(ui, "Send to Fuzzer", AppCommand::SendFlowToFuzzer(flow.id), cmds);
+    ui.menu_button("Compare", |ui| {
+        for slot in [Slot::A, Slot::B] {
+            menu_item(ui, &format!("Set as {}", slot.name()), AppCommand::SendFlowToCompare(flow.id, slot), cmds);
+        }
+    });
     menu_item(ui, "Add to Intercept Rules", AppCommand::AddInterceptRuleForHost(flow.host.clone()), cmds);
     if flow.is_rewritten {
         menu_item(ui, "Show rewrite", AppCommand::ShowRewriteFor(flow.id), cmds);

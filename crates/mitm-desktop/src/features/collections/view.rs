@@ -153,6 +153,7 @@ fn response(ui: &mut egui::Ui, state: &mut CollectionsState, request_id: &str, c
     let save = response_panel::show(ui, "collections_response", &mut state.response_pane, data, None, exchange.as_ref(), |ui| {
         response_panel::history_toggle(ui, &mut history_open);
         response_panel::stack_toggle(ui, &mut stacked);
+        crate::features::compare::send_menu(ui, cmds, exchange.as_ref());
         if let Some((history_id, status_code)) = saveable {
             if icon_button(ui, icons::BOOKMARK_SIMPLE, "Save as example").clicked() {
                 new_draft = Some(ExampleDraft {

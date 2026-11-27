@@ -58,26 +58,28 @@ pub fn show<R: KeyValueRow>(
                 changed |= text_field(ui, key, labels.key, dim, key_width).changed();
                 let long = !is_cookie && overflows(ui, value, (ui.available_width() - 28.0).max(80.0));
                 let toggle = is_cookie || long;
-                let reserved = if toggle { 56.0 } else { 28.0 };
-                let value_width = (ui.available_width() - reserved).max(80.0);
-                let field = if long && expanded {
-                    wrapped_field(ui, value, labels.value, dim, value_width)
-                } else {
-                    text_field(ui, value, labels.value, dim, value_width)
-                };
-                changed |= field.changed();
-                let hover = match (is_cookie, expanded) {
-                    (true, _) => "Edit cookies",
-                    (false, false) => "Expand",
-                    (false, true) => "Collapse",
-                };
-                if toggle && ui.small_button(if expanded { icons::CARET_DOWN } else { icons::CARET_RIGHT }).on_hover_text(hover).clicked() {
-                    expanded = !expanded;
-                    ui.data_mut(|d| d.insert_temp(expanded_id, expanded));
-                }
-                if icon_button(ui, icons::TRASH, "Delete row").clicked() {
-                    remove = Some(index);
-                }
+                let align = if top_aligned { egui::Align::Min } else { egui::Align::Center };
+                ui.with_layout(egui::Layout::right_to_left(align), |ui| {
+                    if icon_button(ui, icons::TRASH, "Delete row").clicked() {
+                        remove = Some(index);
+                    }
+                    let hover = match (is_cookie, expanded) {
+                        (true, _) => "Edit cookies",
+                        (false, false) => "Expand",
+                        (false, true) => "Collapse",
+                    };
+                    if toggle && ui.small_button(if expanded { icons::CARET_DOWN } else { icons::CARET_RIGHT }).on_hover_text(hover).clicked() {
+                        expanded = !expanded;
+                        ui.data_mut(|d| d.insert_temp(expanded_id, expanded));
+                    }
+                    let value_width = ui.available_width().max(80.0);
+                    let field = if long && expanded {
+                        wrapped_field(ui, value, labels.value, dim, value_width)
+                    } else {
+                        text_field(ui, value, labels.value, dim, value_width)
+                    };
+                    changed |= field.changed();
+                });
             };
             if top_aligned {
                 ui.horizontal_top(row);
@@ -155,7 +157,7 @@ fn cookie_rows(ui: &mut egui::Ui, header: &mut String, dim: bool, key_width: f32
     changed
 }
 
-fn parse_cookies(header: &str) -> Vec<(String, String)> {
+pub(crate) fn parse_cookies(header: &str) -> Vec<(String, String)> {
     header
         .split(';')
         .map(str::trim)

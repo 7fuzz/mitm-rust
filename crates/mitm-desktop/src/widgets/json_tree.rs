@@ -11,7 +11,7 @@ use crate::ui::icons;
 
 const ROOT: &str = "$";
 const ICON_WIDTH: f32 = 14.0;
-const MAX_PREVIEW_CHARS: usize = 400;
+const MAX_PREVIEW_CHARS: usize = 100;
 const MAX_DECODED_TEXT_CHARS: usize = 64 * 1024;
 const MAX_DECODED_HEX_BYTES: usize = 4096;
 

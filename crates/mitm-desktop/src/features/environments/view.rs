@@ -359,6 +359,10 @@ fn environment_editor(ui: &mut egui::Ui, state: &mut EnvironmentsState, credenti
                                 });
                             }
 
+                            if icon_button(ui, icons::PLUS, "Add variant").clicked() {
+                                open_variant_modal = Some((var_idx, false));
+                            }
+
                             let is_secret = var.r#type == "secret";
                             let current = var.current_value().to_string();
                             let link = mitm_core::credentials::link_target(&current)

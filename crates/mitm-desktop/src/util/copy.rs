@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use super::format::{format_bytes, headers_to_text};
 
+#[derive(Clone)]
 pub struct Exchange {
     pub method: String,
     pub url: String,
