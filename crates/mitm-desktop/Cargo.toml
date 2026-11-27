@@ -6,6 +6,7 @@ edition = "2021"
 [dependencies]
 mitm-core = { path = "../mitm-core" }
 dbviewer-core = { path = "../dbviewer-core" }
+mitm-terminal = { path = "../mitm-terminal" }
 
 eframe = { version = "0.36.2", features = ["persistence"] }
 egui = "0.36.2"

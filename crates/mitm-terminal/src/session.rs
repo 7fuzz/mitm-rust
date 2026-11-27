@@ -49,6 +49,7 @@ pub struct Session {
     pub title: String,
     pub term: Arc<Mutex<Term<Listener>>>,
     pub size: (usize, usize),
+    pub wants_focus: bool,
     exited: Arc<AtomicBool>,
     writer: SharedWriter,
     master: Box<dyn MasterPty + Send>,
@@ -99,7 +100,7 @@ impl Session {
             ctx.request_repaint();
         });
 
-        Ok(Self { title, term, size: (cols, rows), exited, writer, master: pair.master, child })
+        Ok(Self { title, term, size: (cols, rows), wants_focus: true, exited, writer, master: pair.master, child })
     }
 
     pub fn write(&self, bytes: &[u8]) {

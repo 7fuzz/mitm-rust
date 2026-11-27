@@ -1,3 +1,255 @@
+//! The SSH panel: saved servers on the left, one terminal per open session on the right. Sessions belong to
+//! `SshState`, not the dock, so switching dock tabs keeps them running.
+mod form;
 pub mod keyfile;
 pub mod launch;
+mod sidebar;
 pub mod store;
+
+use egui::{Align, Layout, RichText};
+use mitm_core::credentials;
+use mitm_core::db::Db;
+use mitm_terminal::{Session, Theme};
+
+use crate::widgets::button::icon_button;
+use crate::ui::icons;
+use form::ServerForm;
+use launch::Launch;
+use store::Server;
+
+const SCROLLBACK: usize = 10_000;
+const FONT_SIZE: f32 = 14.0;
+
+struct OpenSession {
+    id: u64,
+    server: Server,
+    session: Session,
+    _launch: Launch,
+}
+
+#[derive(Default)]
+pub struct SshState {
+    servers: Vec<Server>,
+    loaded: bool,
+    sessions: Vec<OpenSession>,
+    active: Option<u64>,
+    next_id: u64,
+    filter: String,
+    form: Option<ServerForm>,
+    error: Option<String>,
+    unlock_password: String,
+    unlock_error: Option<String>,
+    unlocked: bool,
+    theme: Theme,
+}
+
+/// Unlocking here changes what the Credentials tab should show, so `on_unlock` lets the caller refresh it.
+pub fn show(ui: &mut egui::Ui, state: &mut SshState, db: &Db, on_unlock: impl FnOnce()) {
+    state.load(db);
+    egui::Panel::left("ssh_sidebar")
+        .resizable(true)
+        .default_size(240.0)
+        .size_range(180.0..=420.0)
+        .show(ui, |ui| state.sidebar(ui, db));
+    state.error_bar(ui);
+    state.main_area(ui);
+    state.windows(ui.ctx(), db);
+    if std::mem::take(&mut state.unlocked) {
+        on_unlock();
+    }
+}
+
+impl SshState {
+    fn locked(db: &Db) -> bool {
+        credentials::is_locked(db)
+    }
+
+    fn load(&mut self, db: &Db) {
+        if self.loaded || Self::locked(db) {
+            return;
+        }
+        match store::load_servers(db) {
+            Ok(servers) => {
+                self.servers = servers;
+                self.loaded = true;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn reload(&mut self, db: &Db) {
+        self.loaded = false;
+        self.load(db);
+    }
+
+    fn open(&mut self, ctx: &egui::Context, server: &Server) {
+        let id = self.next_id;
+        self.next_id += 1;
+        match spawn(ctx, server, id) {
+            Ok((session, launch)) => {
+                self.sessions.push(OpenSession { id, server: server.clone(), session, _launch: launch });
+                self.active = Some(id);
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn reconnect(&mut self, ctx: &egui::Context, id: u64) {
+        let Some(index) = self.sessions.iter().position(|s| s.id == id) else { return };
+        match spawn(ctx, &self.sessions[index].server, id) {
+            Ok((session, launch)) => {
+                self.sessions[index].session = session;
+                self.sessions[index]._launch = launch;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn close(&mut self, id: u64) {
+        self.sessions.retain(|s| s.id != id);
+        if self.active == Some(id) {
+            self.active = self.sessions.last().map(|s| s.id);
+        }
+    }
+
+    fn error_bar(&mut self, ui: &mut egui::Ui) {
+        let Some(error) = self.error.clone() else { return };
+        egui::Panel::bottom("ssh_error").show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if icon_button(ui, icons::X, "Dismiss").clicked() {
+                        self.error = None;
+                    }
+                });
+            });
+        });
+    }
+
+    fn main_area(&mut self, ui: &mut egui::Ui) {
+        if self.sessions.is_empty() {
+            ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a server to open a terminal").weak()));
+            return;
+        }
+        let (mut select, mut close, mut reconnect) = (None, None, None);
+        ui.horizontal_wrapped(|ui| {
+            for open in &self.sessions {
+                let label = if open.session.is_exited() { format!("{} (ended)", open.server.name) } else { open.server.name.clone() };
+                if ui.selectable_label(self.active == Some(open.id), label).clicked() {
+                    select = Some(open.id);
+                }
+                if icon_button(ui, icons::X, "Close").clicked() {
+                    close = Some(open.id);
+                }
+                ui.add_space(6.0);
+            }
+        });
+        ui.separator();
+        if let Some(id) = select {
+            self.active = Some(id);
+        }
+        let active = self.active;
+        if let Some(open) = self.sessions.iter_mut().find(|s| Some(s.id) == active) {
+            if open.session.is_exited() {
+                egui::Panel::bottom("ssh_ended").show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("Session ended");
+                        if ui.button("Reconnect").clicked() {
+                            reconnect = Some(open.id);
+                        }
+                        if ui.button("Close").clicked() {
+                            close = Some(open.id);
+                        }
+                    });
+                });
+            }
+            ui.push_id(open.id, |ui| {
+                mitm_terminal::show(ui, &mut open.session, &self.theme, &egui::FontId::monospace(FONT_SIZE));
+            });
+        }
+        if let Some(id) = reconnect {
+            self.reconnect(ui.ctx(), id);
+        }
+        if let Some(id) = close {
+            self.close(id);
+        }
+    }
+
+    fn windows(&mut self, ctx: &egui::Context, db: &Db) {
+        let Some(form) = &mut self.form else { return };
+        let mut outcome = None;
+        egui::Window::new("Server").collapsible(false).resizable(false).show(ctx, |ui| outcome = form.show(ui));
+        match outcome {
+            Some(true) => {
+                let (previous, server) = self.form.take().expect("form present").finish();
+                match store::save_server(db, previous.as_deref(), &server) {
+                    Ok(()) => self.reload(db),
+                    Err(e) => {
+                        self.error = Some(e);
+                        self.form = Some(ServerForm::new(previous, server));
+                    }
+                }
+            }
+            Some(false) => self.form = None,
+            None => {}
+        }
+    }
+}
+
+fn spawn(ctx: &egui::Context, server: &Server, id: u64) -> Result<(Session, Launch), String> {
+    let launch = launch::prepare(server, (id % u16::MAX as u64) as u16)?;
+    let session = Session::spawn(server.name.clone(), "ssh", &launch.args, &launch.env, SCROLLBACK, ctx.clone())?;
+    Ok((session, launch))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_db() -> (Db, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mitm-ssh-view-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::new(dir.join("test.db"));
+        mitm_core::db::init_database(&db, None).unwrap();
+        (db, dir)
+    }
+
+    fn frame(ctx: &egui::Context, state: &mut SshState, db: &Db, pointer_x: f32) -> f32 {
+        let input = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1280.0, 800.0))),
+            events: vec![egui::Event::PointerMoved(egui::pos2(pointer_x, 300.0))],
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(input, |ui| show(ui, state, db, || {}));
+        output.textures_delta.clear();
+        ctx.memory(|m| m.area_rect(egui::Id::new("ssh_sidebar"))).map(|r| r.width()).unwrap_or_default()
+    }
+
+    #[test]
+    fn locked_vault_hides_servers_and_unlocking_restores_them() {
+        let (db, dir) = temp_db();
+        store::save_server(&db, None, &Server { name: "web".into(), host: "h".into(), ..Server::default() }).unwrap();
+        credentials::set_master_password(&db, None, "pw").unwrap();
+        credentials::lock(&db);
+        let ctx = egui::Context::default();
+        let mut state = SshState::default();
+        frame(&ctx, &mut state, &db, 100.0);
+        assert!(state.servers.is_empty() && !state.loaded);
+        credentials::unlock(&db, "pw").unwrap();
+        frame(&ctx, &mut state, &db, 100.0);
+        assert_eq!(state.servers.len(), 1);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn sidebar_keeps_its_width_with_long_names() {
+        let (db, dir) = temp_db();
+        let long = "a-very-long-server-name-".repeat(6);
+        store::save_server(&db, None, &Server { name: "x".repeat(40), host: long, ..Server::default() }).unwrap();
+        let ctx = egui::Context::default();
+        let mut state = SshState::default();
+        let widths: Vec<f32> = (0..6).map(|i| frame(&ctx, &mut state, &db, 60.0 + i as f32 * 20.0)).collect();
+        assert!(widths.windows(2).all(|w| (w[0] - w[1]).abs() < 0.5), "{widths:?}");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
