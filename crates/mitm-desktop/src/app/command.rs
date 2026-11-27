@@ -29,6 +29,9 @@ pub enum AppCommand {
     AddInterceptRuleForHost(String),
     SendFlowToRepeater(i64),
     SendFlowToFuzzer(i64),
+    SendFlowToCompare(i64, crate::features::compare::Slot),
+    SendToCompare(crate::features::compare::Slot, crate::util::copy::Exchange),
+    Compare(crate::features::compare::Cmd),
 
     OpenCurlImport,
     OpenCollectionsCurlImport,

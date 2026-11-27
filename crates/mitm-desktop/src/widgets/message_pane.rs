@@ -1,5 +1,6 @@
 use std::sync::Arc;
 use eframe::egui::{self, Galley, RichText};
+use crate::ui::icons;
 use crate::ui::theme::{self, Tone};
 use crate::util::format::{body_bytes, display_body, hex_dump};
 use crate::widgets::code_view::{self, Lang};
@@ -307,22 +308,98 @@ fn tree(ui: &mut egui::Ui, id_salt: &str, pane: &mut PaneState, data: &PaneData)
     }
 }
 
+const KEY_COLUMN_RESERVE: f32 = 240.0;
+
 fn key_values(ui: &mut egui::Ui, id_salt: &str, rows: &[(String, String)]) {
     if rows.is_empty() {
         empty(ui, "Nothing here");
         return;
     }
+    let value_width = (ui.clip_rect().width() - KEY_COLUMN_RESERVE).max(240.0);
     egui::Grid::new((id_salt, "kv"))
         .striped(true)
-        .num_columns(2)
+        .num_columns(3)
         .spacing([12.0, 4.0])
         .show(ui, |ui| {
-            for (key, value) in rows {
-                ui.label(RichText::new(key).color(theme::color(ui, Tone::Info)).strong());
-                ui.label(RichText::new(value).monospace());
+            for (index, (key, value)) in rows.iter().enumerate() {
+                let is_cookie = key.eq_ignore_ascii_case("cookie");
+                let long = is_cookie || overflows(ui, value, value_width);
+                let expanded_id = ui.id().with((id_salt, "expanded", index));
+                let mut expanded = long && ui.data(|d| d.get_temp(expanded_id).unwrap_or(false));
+
+                let key_label = egui::Label::new(RichText::new(key).color(theme::color(ui, Tone::Info)).strong()).sense(egui::Sense::click());
+                copy_menu(&ui.add(key_label), key, value);
+                ui.vertical(|ui| {
+                    ui.set_max_width(value_width);
+                    match (expanded, is_cookie) {
+                        (true, true) => cookie_rows(ui, value, value_width),
+                        (true, false) => {
+                            let label = egui::Label::new(wrapped(ui, value, value_width)).sense(egui::Sense::click());
+                            copy_menu(&ui.add(label), key, value);
+                        }
+                        (false, _) => {
+                            let label = egui::Label::new(RichText::new(value).monospace()).truncate().sense(egui::Sense::click());
+                            copy_menu(&ui.add(label), key, value);
+                        }
+                    }
+                });
+                if long {
+                    let glyph = if expanded { icons::CARET_DOWN } else { icons::CARET_RIGHT };
+                    let hover = match (is_cookie, expanded) {
+                        (true, _) => "Show cookies",
+                        (false, false) => "Expand",
+                        (false, true) => "Collapse",
+                    };
+                    if ui.small_button(glyph).on_hover_text(hover).clicked() {
+                        expanded = !expanded;
+                        ui.data_mut(|d| d.insert_temp(expanded_id, expanded));
+                    }
+                }
                 ui.end_row();
             }
         });
+}
+
+fn copy_menu(response: &egui::Response, key: &str, value: &str) {
+    response.context_menu(|ui| {
+        let items = [("Copy key", key.to_string()), ("Copy value", value.to_string()), ("Copy as key: value", format!("{key}: {value}"))];
+        for (label, text) in items {
+            if ui.button(label).clicked() {
+                ui.ctx().copy_text(text);
+                ui.close();
+            }
+        }
+    });
+}
+
+fn cookie_rows(ui: &mut egui::Ui, header: &str, width: f32) {
+    let cookies = crate::features::request_editor::kv_table::parse_cookies(header);
+    egui::Grid::new(ui.id().with("cookies")).num_columns(2).spacing([12.0, 2.0]).show(ui, |ui| {
+        for (name, value) in &cookies {
+            let name_label = egui::Label::new(RichText::new(name).monospace().strong()).sense(egui::Sense::click());
+            copy_menu(&ui.add(name_label), name, value);
+            let value_label = egui::Label::new(wrapped(ui, value, width - 180.0)).sense(egui::Sense::click());
+            copy_menu(&ui.add(value_label), name, value);
+            ui.end_row();
+        }
+    });
+}
+
+/// Breaks anywhere, since tokens and JWTs have no spaces to wrap at.
+fn wrapped(ui: &egui::Ui, text: &str, width: f32) -> egui::text::LayoutJob {
+    let format = egui::TextFormat {
+        font_id: egui::TextStyle::Monospace.resolve(ui.style()),
+        color: ui.visuals().text_color(),
+        ..Default::default()
+    };
+    let mut job = egui::text::LayoutJob::single_section(text.to_string(), format);
+    job.wrap = egui::text::TextWrapping { max_width: width.max(80.0), break_anywhere: true, ..Default::default() };
+    job
+}
+
+fn overflows(ui: &egui::Ui, text: &str, width: f32) -> bool {
+    let font = egui::TextStyle::Monospace.resolve(ui.style());
+    ui.fonts_mut(|f| f.layout_no_wrap(text.to_owned(), font, egui::Color32::PLACEHOLDER).size().x > width)
 }
 
 fn empty(ui: &mut egui::Ui, text: &str) {
