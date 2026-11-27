@@ -60,6 +60,7 @@ impl Session {
         title: String,
         program: &str,
         args: &[String],
+        env: &[(String, String)],
         scrollback: usize,
         ctx: egui::Context,
     ) -> Result<Self, String> {
@@ -70,6 +71,9 @@ impl Session {
         command.args(args);
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
+        for (key, value) in env {
+            command.env(key, value);
+        }
         let child = pair.slave.spawn_command(command).map_err(|e| e.to_string())?;
         drop(pair.slave);
 
@@ -150,7 +154,7 @@ mod tests {
     #[test]
     fn output_reaches_the_grid_and_exit_is_flagged() {
         let args = ["-c".to_string(), "printf hello".to_string()];
-        let session = Session::spawn("t".into(), "sh", &args, 100, egui::Context::default()).unwrap();
+        let session = Session::spawn("t".into(), "sh", &args, &[], 100, egui::Context::default()).unwrap();
         assert!(wait_until(|| session.is_exited()));
         assert!(screen_text(&session).starts_with("hello"));
     }
@@ -158,16 +162,25 @@ mod tests {
     #[test]
     fn input_round_trips_through_the_pty() {
         let args = ["-c".to_string(), "read x; printf got-$x".to_string()];
-        let session = Session::spawn("t".into(), "sh", &args, 100, egui::Context::default()).unwrap();
+        let session = Session::spawn("t".into(), "sh", &args, &[], 100, egui::Context::default()).unwrap();
         session.write(b"abc\n");
         assert!(wait_until(|| session.is_exited()));
         assert!(screen_text(&session).contains("got-abc"));
     }
 
     #[test]
+    fn extra_env_reaches_the_child() {
+        let args = ["-c".to_string(), "printf $MITM_T-$TERM".to_string()];
+        let env = [("MITM_T".to_string(), "ok".to_string())];
+        let session = Session::spawn("t".into(), "sh", &args, &env, 100, egui::Context::default()).unwrap();
+        assert!(wait_until(|| session.is_exited()));
+        assert!(screen_text(&session).starts_with("ok-xterm-256"));
+    }
+
+    #[test]
     fn resize_updates_size_and_ignores_degenerate_values() {
         let args = ["-c".to_string(), "sleep 5".to_string()];
-        let mut session = Session::spawn("t".into(), "sh", &args, 100, egui::Context::default()).unwrap();
+        let mut session = Session::spawn("t".into(), "sh", &args, &[], 100, egui::Context::default()).unwrap();
         session.resize(80, 24);
         assert_eq!(session.size, (80, 24));
         session.resize(1, 24);
