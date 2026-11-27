@@ -96,7 +96,7 @@ impl eframe::App for Shell {
                 None
             }
             Screen::Starting(starting) => starting.show(ui).map(|result| match result {
-                Ok(core) => Screen::Running(Box::new(MitmApp::new(ui.ctx(), frame.storage(), Arc::clone(&self.rt), core))),
+                Ok(loaded) => Screen::Running(Box::new(MitmApp::new(ui.ctx(), frame.storage(), Arc::clone(&self.rt), loaded.core, loaded.state))),
                 Err(error) => Screen::Recovery(Recovery::new(error)),
             }),
             Screen::Conflict(conflict) => {

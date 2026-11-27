@@ -15,7 +15,8 @@ use mitm_core::events::CoreEvent;
 use mitm_core::MitmCore;
 use tokio::runtime::Runtime;
 use command::{AppCommand, Commands};
-use startup::{forward_core_events, startup_state};
+use startup::forward_core_events;
+pub use startup::startup_state;
 use cx::Cx;
 use crate::ui::dock::{self, Tab, TabViewer};
 use mitm_core::collections::execute::ExecutionResult;
@@ -50,8 +51,7 @@ pub struct MitmApp {
 }
 
 impl MitmApp {
-    pub fn new(ctx: &egui::Context, storage: Option<&dyn eframe::Storage>, rt: Arc<Runtime>, core: Arc<MitmCore>) -> Self {
-        let mut state = startup_state(&rt, &core);
+    pub fn new(ctx: &egui::Context, storage: Option<&dyn eframe::Storage>, rt: Arc<Runtime>, core: Arc<MitmCore>, mut state: AppState) -> Self {
         Self {
             dock: prefs::restore(storage, &mut state),
             state,
