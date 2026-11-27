@@ -30,6 +30,22 @@ impl Default for Theme {
 }
 
 impl Theme {
+    pub fn light() -> Self {
+        let hex = |v: u32| Color32::from_rgb((v >> 16) as u8, (v >> 8) as u8, v as u8);
+        Self {
+            fg: hex(0x343b58),
+            bg: hex(0xd5d6db),
+            cursor: hex(0x343b58),
+            selection: hex(0xb7c1e3),
+            palette: [
+                0x0f0f14, 0x8c4351, 0x485e30, 0x8f5e15, 0x34548a, 0x5a4a78, 0x0f4b6e, 0x6172b0, 0x9699a3, 0x8c4351,
+                0x33635c, 0x8f5e15, 0x34548a, 0x5a4a78, 0x0f4b6e, 0x343b58,
+            ]
+            .map(hex),
+            copy_on_select: true,
+        }
+    }
+
     fn indexed(&self, index: u8) -> Color32 {
         match index {
             0..=15 => self.palette[index as usize],

@@ -19,10 +19,11 @@ pub enum SettingsSection {
     Storage,
     Credentials,
     Database,
+    Ssh,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 8] = [
+    pub const ALL: [SettingsSection; 9] = [
         SettingsSection::Proxy,
         SettingsSection::Certificate,
         SettingsSection::Appearance,
@@ -31,6 +32,7 @@ impl SettingsSection {
         SettingsSection::Storage,
         SettingsSection::Credentials,
         SettingsSection::Database,
+        SettingsSection::Ssh,
     ];
 
     pub fn name(self) -> &'static str {
@@ -43,6 +45,7 @@ impl SettingsSection {
             SettingsSection::Storage => "Storage",
             SettingsSection::Credentials => "Credentials",
             SettingsSection::Database => "Database",
+            SettingsSection::Ssh => "SSH terminal",
         }
     }
 }

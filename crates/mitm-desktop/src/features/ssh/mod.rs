@@ -3,13 +3,14 @@
 mod form;
 pub mod keyfile;
 pub mod launch;
+mod prefs;
 mod sidebar;
 pub mod store;
 
 use egui::{Align, Layout, RichText};
 use mitm_core::credentials;
 use mitm_core::db::Db;
-use mitm_terminal::{Session, Theme};
+use mitm_terminal::Session;
 
 use crate::widgets::button::icon_button;
 use crate::ui::icons;
@@ -17,8 +18,7 @@ use form::ServerForm;
 use launch::Launch;
 use store::Server;
 
-const SCROLLBACK: usize = 10_000;
-const FONT_SIZE: f32 = 14.0;
+pub use prefs::{settings_section, SshPrefs};
 
 struct OpenSession {
     id: u64,
@@ -40,7 +40,7 @@ pub struct SshState {
     unlock_password: String,
     unlock_error: Option<String>,
     unlocked: bool,
-    theme: Theme,
+    pub prefs: SshPrefs,
 }
 
 /// Unlocking here changes what the Credentials tab should show, so `on_unlock` lets the caller refresh it.
@@ -85,7 +85,7 @@ impl SshState {
     fn open(&mut self, ctx: &egui::Context, server: &Server) {
         let id = self.next_id;
         self.next_id += 1;
-        match spawn(ctx, server, id) {
+        match spawn(ctx, server, id, self.prefs.scrollback) {
             Ok((session, launch)) => {
                 self.sessions.push(OpenSession { id, server: server.clone(), session, _launch: launch });
                 self.active = Some(id);
@@ -96,7 +96,7 @@ impl SshState {
 
     fn reconnect(&mut self, ctx: &egui::Context, id: u64) {
         let Some(index) = self.sessions.iter().position(|s| s.id == id) else { return };
-        match spawn(ctx, &self.sessions[index].server, id) {
+        match spawn(ctx, &self.sessions[index].server, id, self.prefs.scrollback) {
             Ok((session, launch)) => {
                 self.sessions[index].session = session;
                 self.sessions[index]._launch = launch;
@@ -163,9 +163,9 @@ impl SshState {
                     });
                 });
             }
-            ui.push_id(open.id, |ui| {
-                mitm_terminal::show(ui, &mut open.session, &self.theme, &egui::FontId::monospace(FONT_SIZE));
-            });
+            let theme = self.prefs.theme(ui.visuals().dark_mode);
+            let font = egui::FontId::monospace(self.prefs.font_size);
+            ui.push_id(open.id, |ui| mitm_terminal::show(ui, &mut open.session, &theme, &font));
         }
         if let Some(id) = reconnect {
             self.reconnect(ui.ctx(), id);
@@ -196,9 +196,9 @@ impl SshState {
     }
 }
 
-fn spawn(ctx: &egui::Context, server: &Server, id: u64) -> Result<(Session, Launch), String> {
+fn spawn(ctx: &egui::Context, server: &Server, id: u64, scrollback: usize) -> Result<(Session, Launch), String> {
     let launch = launch::prepare(server, (id % u16::MAX as u64) as u16)?;
-    let session = Session::spawn(server.name.clone(), "ssh", &launch.args, &launch.env, SCROLLBACK, ctx.clone())?;
+    let session = Session::spawn(server.name.clone(), "ssh", &launch.args, &launch.env, scrollback, ctx.clone())?;
     Ok((session, launch))
 }
 
