@@ -3,6 +3,7 @@ members = [
     "crates/mitm-core",
     "crates/dbviewer-core",
     "crates/mitm-desktop",
+    "crates/mitm-terminal",
 ]
 resolver = "2"
 
