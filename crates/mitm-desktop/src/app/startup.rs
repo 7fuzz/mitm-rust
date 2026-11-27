@@ -3,7 +3,7 @@ use crossbeam_channel::Receiver;
 use eframe::egui;
 use mitm_core::events::CoreEvent;
 use mitm_core::MitmCore;
-use tokio::runtime::Runtime;
+use tokio::runtime::{Handle, Runtime};
 use tokio::sync::broadcast::error::RecvError;
 use crate::ui::theme::Tone;
 use super::prefs;
@@ -25,14 +25,14 @@ impl MitmApp {
             self.core = Arc::new(core);
             self.core_events = forward_core_events(&self.rt, &self.core, ctx);
         }
-        let mut state = startup_state(&self.rt, &self.core);
+        let mut state = startup_state(self.rt.handle(), &self.core);
         prefs::carry_over(&mut self.state, &mut state);
         self.state = state;
         self.state.data.status = Some(("Factory reset complete".to_string(), Tone::Success));
     }
 }
 
-pub(super) fn startup_state(rt: &Runtime, core: &MitmCore) -> AppState {
+pub fn startup_state(rt: &Handle, core: &MitmCore) -> AppState {
     let mut state = AppState::load(&core.db);
     state.traffic.set_history_limit(rt.block_on(core.get_history_settings()));
     state.proxy.mode = rt.block_on(core.proxy_mode());
