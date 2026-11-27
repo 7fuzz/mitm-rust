@@ -1,3 +1,4 @@
+pub mod cli;
 pub mod command;
 pub mod cx;
 pub mod jobs;
@@ -53,8 +54,13 @@ pub struct MitmApp {
 
 impl MitmApp {
     pub fn new(ctx: &egui::Context, storage: Option<&dyn eframe::Storage>, rt: Arc<Runtime>, core: Arc<MitmCore>, mut state: AppState) -> Self {
+        let mut dock = prefs::restore(storage, &mut state);
+        if let Some(cli::OpenRequest::Ssh(server)) = cli::take() {
+            dock::open_tab(&mut dock, Tab::Ssh);
+            state.ssh.connect_to(server);
+        }
         Self {
-            dock: prefs::restore(storage, &mut state),
+            dock,
             state,
             cmds: Commands::default(),
             palette: PaletteState::default(),
@@ -137,6 +143,10 @@ impl MitmApp {
                 }
             }
             AppCommand::OpenTab(tab) => dock::open_tab(&mut self.dock, tab),
+            AppCommand::SshConnect(name) => {
+                dock::open_tab(&mut self.dock, Tab::Ssh);
+                self.state.ssh.connect_to(Some(name));
+            }
             AppCommand::DetachInspector(detach) => dock::detach_inspector(&mut self.dock, detach),
             AppCommand::OpenSettings(section) => {
                 self.state.settings.section = section;

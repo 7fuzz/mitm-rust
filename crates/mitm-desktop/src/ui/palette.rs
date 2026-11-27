@@ -37,6 +37,10 @@ pub fn palette_items(state: &AppState, ctx: &egui::Context) -> Vec<PaletteItem> 
         });
     }
 
+    for server in &state.ssh.servers {
+        items.push(PaletteItem { label: format!("SSH: connect to {}", server.name), command: AppCommand::SshConnect(server.name.clone()), shortcut: None });
+    }
+
     for entry in &state.credentials.linked {
         if entry.fields.iter().any(|f| f.kind == mitm_core::credentials::FieldKind::Totp) {
             items.push(PaletteItem {
