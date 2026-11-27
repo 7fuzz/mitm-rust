@@ -3119,6 +3119,7 @@ dependencies = [
  "http",
  "image",
  "mitm-core",
+ "mitm-terminal",
  "open",
  "qrcode",
  "rfd",

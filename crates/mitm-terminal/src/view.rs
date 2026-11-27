@@ -72,7 +72,7 @@ pub fn show(ui: &mut egui::Ui, session: &mut Session, theme: &Theme, font: &Font
     let rows = (rect.height() / cell_h).floor() as usize;
     session.resize(cols, rows);
 
-    if response.clicked() || response.drag_started() {
+    if std::mem::take(&mut session.wants_focus) || response.clicked() || response.drag_started() {
         response.request_focus();
     }
     ui.memory_mut(|m| {
