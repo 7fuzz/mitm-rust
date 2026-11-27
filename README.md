@@ -63,6 +63,7 @@ Every module is a dock tab. Tabs can be split, moved or floated, and the layout 
 | Fuzzer | Sniper, pitchfork and cluster-bomb attacks over marked `{{variables}}`, with match rules and saved runs. |
 | WebSockets | Sessions and frames, with a composer to send text, JSON or binary frames. |
 | Webhooks | Local receiver with endpoints, signature verification, and replay to a URL. |
+| SSH | Saved servers opened in an in-app terminal with the right key in one click. Servers are credential entries in the `ssh` vault, so keys and passphrases are encrypted with the rest of your credentials; a pasted key is written to a private temp file only while its session runs. Copy with select or `Ctrl + Shift + C`, paste with `Ctrl + Shift + V`. Start it directly with `mitm --open ssh` or `mitm --open ssh:<server>`. |
 | Environments | Workspaces, environments and variables; import and export. |
 | Settings | Proxy mode and listeners, certificate, appearance, shortcuts, data and a database browser. |
 | Utilities ▸ | JSON Diff, JSON Tools, CVSS (3.1 and 4.0), Encoding, Hashing, HMAC signature, DB Viewer (PostgreSQL, MySQL and MariaDB, optionally over an SSH tunnel; connections are credential entries in the `databases` vault, so passwords are encrypted with the rest of your credentials). |
@@ -97,14 +98,15 @@ crates/
 │   ├── http/           # Request bodies, cURL parsing, pre/post request steps
 │   ├── repeater/  collections/  workspace/  fuzzer/  ws/  webhook/
 │   └── utils/          # Encoding, hashing, JSON and CVSS helpers
-└── mitm-desktop/       # eframe app
-    ├── main.rs
-    ├── app/            # MitmApp: commands, state, prefs, background jobs
-    ├── shell/          # Window lifecycle: startup, instance conflict, DB recovery
-    ├── ui/             # App-wide chrome: dock, top bar, palette, shortcuts, theme
-    ├── features/       # One module per tab: state, view, prefs (Utilities ▸ tools in utilities/)
-    ├── widgets/        # Shared widgets (code view, diff, message pane, splits, …)
-    └── util/           # File dialogs, copy-as formats
+├── mitm-desktop/       # eframe app
+│   ├── main.rs
+│   ├── app/            # MitmApp: commands, state, prefs, background jobs
+│   ├── shell/          # Window lifecycle: startup, instance conflict, DB recovery
+│   ├── ui/             # App-wide chrome: dock, top bar, palette, shortcuts, theme
+│   ├── features/       # One module per tab: state, view, prefs (Utilities ▸ tools in utilities/)
+│   ├── widgets/        # Shared widgets (code view, diff, message pane, splits, …)
+│   └── util/           # File dialogs, copy-as formats
+└── mitm-terminal/      # PTY session, VT emulator and egui terminal renderer (used by the SSH tab)
 ```
 
 More docs: [docs/WORKSPACE_FILE.md](docs/WORKSPACE_FILE.md) (the import/export format), [docs/API.md](docs/API.md) (the `MitmCore` API), [docs/DATABASE_SCHEMA.md](docs/DATABASE_SCHEMA.md).
