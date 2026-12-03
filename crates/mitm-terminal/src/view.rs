@@ -1,4 +1,5 @@
-use crate::input::{key_bytes, paste_payload};
+use crate::input::{clipboard_action, key_bytes, paste_payload, ClipboardAction};
+use crate::primary;
 use crate::session::Session;
 use crate::theme::Theme;
 use alacritty_terminal::grid::Scroll;
@@ -6,7 +7,7 @@ use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{viewport_to_point, TermMode};
-use egui::{Event, EventFilter, FontId, Key, Pos2, Rect, Sense, Vec2};
+use egui::{Event, EventFilter, FontId, PointerButton, Pos2, Rect, Sense, Vec2};
 
 const PADDING: f32 = 4.0;
 
@@ -16,40 +17,74 @@ fn copy_to_clipboard(text: String) {
     }
 }
 
-fn paste(session: &Session) {
-    let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) else { return };
+fn write_paste(session: &Session, text: &str) {
     let bracketed = session.term.lock().unwrap().mode().contains(TermMode::BRACKETED_PASTE);
-    session.write(&paste_payload(&text, bracketed));
+    session.term.lock().unwrap().scroll_display(Scroll::Bottom);
+    session.write(&paste_payload(text, bracketed));
+}
+
+fn paste(session: &Session) {
+    if let Ok(text) = arboard::Clipboard::new().and_then(|mut c| c.get_text()) {
+        write_paste(session, &text);
+    }
+}
+
+fn paste_primary(session: &Session) {
+    if let Some(text) = primary::get().filter(|t| !t.is_empty()) {
+        write_paste(session, &text);
+    }
+}
+
+fn selected_text(session: &Session) -> Option<String> {
+    session.term.lock().unwrap().selection_to_string().filter(|t| !t.is_empty())
 }
 
 fn copy_selection(session: &Session) {
-    if let Some(text) = session.term.lock().unwrap().selection_to_string() {
-        if !text.is_empty() {
-            copy_to_clipboard(text);
-        }
+    if let Some(text) = selected_text(session) {
+        copy_to_clipboard(text);
     }
+}
+
+fn offer_selection(session: &Session) {
+    if let Some(text) = selected_text(session) {
+        primary::set(&text);
+    }
+}
+
+fn has_selection_now(session: &Session) -> bool {
+    selected_text(session).is_some()
+}
+
+fn clear_selection(session: &Session) {
+    session.term.lock().unwrap().selection = None;
 }
 
 fn handle_keyboard(ui: &egui::Ui, session: &Session) {
     let events = ui.input(|i| i.events.clone());
     let alt = ui.input(|i| i.modifiers.alt);
     let mode = *session.term.lock().unwrap().mode();
+    let has_selection = selected_text(session).is_some();
     for event in events {
         match event {
-            Event::Key { key: Key::C, pressed: true, modifiers, .. } if modifiers.ctrl && modifiers.shift => {
-                copy_selection(session)
-            }
-            Event::Key { key: Key::V, pressed: true, modifiers, .. } if modifiers.ctrl && modifiers.shift => {
-                paste(session)
-            }
-            Event::Key { key: Key::Insert, pressed: true, modifiers, .. } if modifiers.shift => paste(session),
-            Event::Key { key, pressed: true, modifiers, .. } => {
-                if let Some(bytes) = key_bytes(key, modifiers, mode) {
-                    session.term.lock().unwrap().scroll_display(Scroll::Bottom);
-                    session.write(&bytes);
+            Event::Paste(text) => write_paste(session, &text),
+            Event::Key { key, pressed: true, modifiers, .. } => match clipboard_action(key, modifiers, has_selection) {
+                Some(ClipboardAction::Copy) => copy_selection(session),
+                Some(ClipboardAction::CopyAndClear) => {
+                    copy_selection(session);
+                    clear_selection(session);
                 }
-            }
+                Some(ClipboardAction::Paste) => paste(session),
+                Some(ClipboardAction::Ignore) => {}
+                None => {
+                    if let Some(bytes) = key_bytes(key, modifiers, mode) {
+                        clear_selection(session);
+                        session.term.lock().unwrap().scroll_display(Scroll::Bottom);
+                        session.write(&bytes);
+                    }
+                }
+            },
             Event::Text(text) => {
+                clear_selection(session);
                 session.term.lock().unwrap().scroll_display(Scroll::Bottom);
                 if alt {
                     session.write(&[&[0x1b][..], text.as_bytes()].concat());
@@ -117,20 +152,23 @@ pub fn show(ui: &mut egui::Ui, session: &mut Session, theme: &Theme, font: &Font
     if response.clicked() {
         session.term.lock().unwrap().selection = None;
     }
-    if theme.copy_on_select && (response.drag_stopped() || response.double_clicked() || response.triple_clicked()) {
-        copy_selection(session);
-    }
-
-    response.context_menu(|ui| {
-        if ui.button("Copy").clicked() {
+    if response.drag_stopped() || response.double_clicked() || response.triple_clicked() {
+        offer_selection(session);
+        if theme.copy_on_select {
             copy_selection(session);
-            ui.close();
         }
-        if ui.button("Paste").clicked() {
+    }
+    if response.clicked_by(PointerButton::Middle) {
+        paste_primary(session);
+    }
+    if response.secondary_clicked() {
+        if has_selection_now(session) {
+            copy_selection(session);
+            clear_selection(session);
+        } else {
             paste(session);
-            ui.close();
         }
-    });
+    }
 
     if response.hovered() {
         let scroll = ui.input(|i| i.smooth_scroll_delta.y);

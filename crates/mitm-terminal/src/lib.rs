@@ -1,4 +1,5 @@
 mod input;
+pub mod primary;
 mod session;
 mod theme;
 mod view;

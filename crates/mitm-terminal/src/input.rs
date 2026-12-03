@@ -62,6 +62,26 @@ pub(crate) fn key_bytes(key: Key, m: Modifiers, mode: TermMode) -> Option<Vec<u8
     Some(if m.alt { [&[0x1b][..], &bytes].concat() } else { bytes })
 }
 
+pub(crate) enum ClipboardAction {
+    Copy,
+    CopyAndClear,
+    Paste,
+    /// The key's work is done elsewhere, so it must not reach the shell as a control byte.
+    Ignore,
+}
+
+/// Windows Terminal's rules: Ctrl+C copies when something is selected and otherwise interrupts; Ctrl+V pastes.
+/// Pastes from Ctrl+V and Ctrl+Shift+V arrive as `Event::Paste`, so those keys only need swallowing.
+pub(crate) fn clipboard_action(key: Key, m: Modifiers, has_selection: bool) -> Option<ClipboardAction> {
+    match key {
+        Key::C if m.ctrl && m.shift => Some(ClipboardAction::Copy),
+        Key::C if m.ctrl && has_selection => Some(ClipboardAction::CopyAndClear),
+        Key::V if m.ctrl => Some(ClipboardAction::Ignore),
+        Key::Insert if m.shift && !m.ctrl => Some(ClipboardAction::Paste),
+        _ => None,
+    }
+}
+
 pub(crate) fn paste_payload(text: &str, bracketed: bool) -> Vec<u8> {
     let text = text.replace("\r\n", "\r").replace('\n', "\r");
     if bracketed {
@@ -103,6 +123,30 @@ mod tests {
     #[test]
     fn alt_prefixes_escape() {
         assert_eq!(key_bytes(Key::Enter, Modifiers::ALT, TermMode::empty()), Some(b"\x1b\r".to_vec()));
+    }
+
+    fn action(key: Key, m: Modifiers, has_selection: bool) -> Option<&'static str> {
+        clipboard_action(key, m, has_selection).map(|a| match a {
+            ClipboardAction::Copy => "copy",
+            ClipboardAction::CopyAndClear => "copy and clear",
+            ClipboardAction::Paste => "paste",
+            ClipboardAction::Ignore => "ignore",
+        })
+    }
+
+    #[test]
+    fn ctrl_c_copies_only_with_a_selection_and_otherwise_interrupts() {
+        assert_eq!(action(Key::C, Modifiers::CTRL, true), Some("copy and clear"));
+        assert_eq!(action(Key::C, Modifiers::CTRL, false), None);
+        assert_eq!(action(Key::C, Modifiers::CTRL | Modifiers::SHIFT, false), Some("copy"));
+    }
+
+    #[test]
+    fn ctrl_v_never_reaches_the_shell_as_a_control_byte() {
+        assert_eq!(action(Key::V, Modifiers::CTRL, false), Some("ignore"));
+        assert_eq!(action(Key::V, Modifiers::CTRL | Modifiers::SHIFT, false), Some("ignore"));
+        assert_eq!(action(Key::Insert, Modifiers::SHIFT, false), Some("paste"));
+        assert_eq!(action(Key::V, NONE, false), None);
     }
 
     #[test]
