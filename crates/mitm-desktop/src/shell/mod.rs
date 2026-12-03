@@ -7,6 +7,7 @@ use eframe::egui;
 use mitm_core::instance::{self, Claim};
 use tokio::runtime::Runtime;
 use crate::app::MitmApp;
+use crate::util::primary_selection::PrimarySelection;
 use conflict::Conflict;
 use recovery::Recovery;
 use startup::Starting;
@@ -14,6 +15,7 @@ use startup::Starting;
 pub struct Shell {
     rt: Arc<Runtime>,
     screen: Screen,
+    primary: PrimarySelection,
 }
 
 enum Screen {
@@ -38,7 +40,7 @@ impl Shell {
             Claim::Conflict(other) => Screen::Conflict(Conflict::new(other)),
             Claim::Primary | Claim::Unguarded => Screen::Starting(Starting::spawn(&rt, &cc.egui_ctx)),
         };
-        Self { rt, screen }
+        Self { rt, screen, primary: PrimarySelection::default() }
     }
 }
 
@@ -89,6 +91,10 @@ impl eframe::App for Shell {
         }
     }
 
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        self.primary.on_raw_input(ctx, raw_input);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let next = match &mut self.screen {
             Screen::Running(app) => {
@@ -106,6 +112,7 @@ impl eframe::App for Shell {
                 recovery.show(ui, &self.rt).then(|| Screen::Starting(Starting::spawn(&self.rt, ui.ctx())))
             }
         };
+        self.primary.after_frame(ui.ctx());
         if let Some(next) = next {
             self.screen = next;
             ui.ctx().request_repaint();
