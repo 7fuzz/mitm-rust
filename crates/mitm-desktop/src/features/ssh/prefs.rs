@@ -27,12 +27,13 @@ pub struct SshPrefs {
     pub font_size: f32,
     pub scrollback: usize,
     pub copy_on_select: bool,
+    pub copy_run_output: bool,
     pub theme: TerminalTheme,
 }
 
 impl Default for SshPrefs {
     fn default() -> Self {
-        Self { font_size: 14.0, scrollback: 10_000, copy_on_select: true, theme: TerminalTheme::default() }
+        Self { font_size: 14.0, scrollback: 10_000, copy_on_select: true, copy_run_output: true, theme: TerminalTheme::default() }
     }
 }
 
@@ -65,6 +66,9 @@ pub fn settings_section(ui: &mut egui::Ui, prefs: &mut SshPrefs) {
         ui.label("");
         ui.checkbox(&mut prefs.copy_on_select, "Copy on select");
         ui.end_row();
+        ui.label("");
+        ui.checkbox(&mut prefs.copy_run_output, "Copy run block output when finished");
+        ui.end_row();
     });
     ui.weak("Scrollback applies to sessions opened afterwards.");
 }
@@ -88,6 +92,6 @@ mod tests {
     #[test]
     fn older_or_partial_prefs_fall_back_to_defaults() {
         let prefs: SshPrefs = serde_json::from_str(r#"{"font_size": 18.0}"#).unwrap();
-        assert_eq!((prefs.font_size, prefs.scrollback, prefs.copy_on_select), (18.0, 10_000, true));
+        assert_eq!((prefs.font_size, prefs.scrollback, prefs.copy_on_select, prefs.copy_run_output), (18.0, 10_000, true, true));
     }
 }

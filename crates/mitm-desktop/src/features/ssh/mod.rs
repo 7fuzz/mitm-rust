@@ -4,6 +4,7 @@ mod form;
 pub mod keyfile;
 pub mod launch;
 mod prefs;
+mod run;
 mod sidebar;
 pub mod store;
 
@@ -16,6 +17,7 @@ use crate::widgets::button::icon_button;
 use crate::ui::icons;
 use form::ServerForm;
 use launch::Launch;
+use run::RunPanel;
 use store::Server;
 
 pub use prefs::{settings_section, SshPrefs};
@@ -24,6 +26,7 @@ struct OpenSession {
     id: u64,
     server: Server,
     session: Session,
+    runs: RunPanel,
     _launch: Launch,
 }
 
@@ -123,7 +126,7 @@ impl SshState {
         self.next_id += 1;
         match spawn(ctx, server, id, self.prefs.scrollback) {
             Ok((session, launch)) => {
-                self.sessions.push(OpenSession { id, server: server.clone(), session, _launch: launch });
+                self.sessions.push(OpenSession { id, server: server.clone(), session, runs: RunPanel::default(), _launch: launch });
                 self.active = Some(id);
             }
             Err(e) => self.error = Some(e),
@@ -167,7 +170,7 @@ impl SshState {
             ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a server to open a terminal").weak()));
             return;
         }
-        let (mut select, mut close, mut reconnect) = (None, None, None);
+        let (mut select, mut close, mut reconnect, mut toggle_runs) = (None, None, None, false);
         ui.horizontal_wrapped(|ui| {
             for open in &self.sessions {
                 let label = if open.session.is_exited() { format!("{} (ended)", open.server.name) } else { open.server.name.clone() };
@@ -179,13 +182,20 @@ impl SshState {
                 }
                 ui.add_space(6.0);
             }
+            if let Some(active) = self.sessions.iter().find(|s| Some(s.id) == self.active) {
+                toggle_runs = ui.selectable_label(active.runs.open, "Run block").clicked();
+            }
         });
         ui.separator();
         if let Some(id) = select {
             self.active = Some(id);
         }
         let active = self.active;
+        let auto_copy = self.prefs.copy_run_output;
         if let Some(open) = self.sessions.iter_mut().find(|s| Some(s.id) == active) {
+            if toggle_runs {
+                open.runs.open = !open.runs.open;
+            }
             if open.session.is_exited() {
                 egui::Panel::bottom("ssh_ended").show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -198,6 +208,9 @@ impl SshState {
                         }
                     });
                 });
+            }
+            if open.runs.open {
+                egui::Panel::bottom("ssh_run").resizable(true).default_size(280.0).show(ui, |ui| open.runs.show(ui, &open.server, auto_copy));
             }
             let theme = self.prefs.theme(ui.visuals().dark_mode);
             let font = egui::FontId::monospace(self.prefs.font_size);
