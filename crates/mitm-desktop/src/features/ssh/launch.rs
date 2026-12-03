@@ -11,6 +11,50 @@ pub struct Launch {
     _askpass: Option<Askpass>,
 }
 
+/// Probes get their own tags, since helper files are named by tag and probes can overlap (tests run in parallel).
+static PROBE_TAG: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(40_000);
+
+/// Whether the server's key opens with `passphrase`, checked with `ssh-keygen` so the answer can be asked for in the
+/// UI instead of the terminal. Servers without a key, or a machine without `ssh-keygen`, count as fine: ssh then
+/// prompts for itself.
+pub fn key_opens_with(server: &Server, passphrase: &str) -> bool {
+    let mut _guard = None;
+    let path = if !server.key_path.is_empty() {
+        expand_home(&server.key_path, std::env::var_os("HOME"))
+    } else if !server.private_key.is_empty() {
+        let Ok(file) = KeyFile::write(&server.private_key) else { return true };
+        let path = file.path().to_path_buf();
+        _guard = Some(file);
+        path
+    } else {
+        return true;
+    };
+    let mut command = std::process::Command::new("ssh-keygen");
+    command.args(["-y", "-f"]).arg(&path).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let _askpass = if passphrase.is_empty() {
+        command.args(["-P", ""]);
+        None
+    } else {
+        let Ok(askpass) = Askpass::create(PROBE_TAG.fetch_add(1, std::sync::atomic::Ordering::Relaxed)) else { return true };
+        command
+            .env("SSH_ASKPASS", &askpass.path)
+            .env("SSH_ASKPASS_REQUIRE", "force")
+            .env(SECRET_ENV, passphrase);
+        Some(askpass)
+    };
+    match command.status() {
+        Ok(status) => status.success(),
+        Err(_) => true,
+    }
+}
+
+fn expand_home(path: &str, home: Option<std::ffi::OsString>) -> std::path::PathBuf {
+    match (path.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => std::path::PathBuf::from(home).join(rest),
+        _ => std::path::PathBuf::from(path),
+    }
+}
+
 pub fn prepare(server: &Server, askpass_tag: u16) -> Result<Launch, String> {
     let key = if server.key_path.is_empty() && !server.private_key.is_empty() {
         Some(KeyFile::write(&server.private_key)?)
@@ -99,5 +143,59 @@ mod tests {
         assert!(std::path::Path::new(&helper).exists());
         drop(launch);
         assert!(!std::path::Path::new(&helper).exists());
+    }
+
+    fn ssh_keygen_available() -> bool {
+        std::process::Command::new("ssh-keygen").arg("-?").output().is_ok()
+    }
+
+    fn generate_key(passphrase: &str) -> (std::path::PathBuf, String) {
+        let dir = std::env::temp_dir().join(format!("mitm-ssh-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("id");
+        let status = std::process::Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", passphrase, "-f"])
+            .arg(&path)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let text = std::fs::read_to_string(&path).unwrap();
+        (dir, text)
+    }
+
+    #[test]
+    fn encrypted_keys_open_only_with_the_right_passphrase() {
+        if !ssh_keygen_available() {
+            return;
+        }
+        let (dir, text) = generate_key("hunter2");
+        for server in [
+            Server { key_path: dir.join("id").to_string_lossy().into_owned(), ..server() },
+            Server { private_key: text, ..server() },
+        ] {
+            assert!(!key_opens_with(&server, ""));
+            assert!(!key_opens_with(&server, "wrong"));
+            assert!(key_opens_with(&server, "hunter2"));
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn unencrypted_keys_and_keyless_servers_need_no_passphrase() {
+        assert!(key_opens_with(&server(), ""));
+        if !ssh_keygen_available() {
+            return;
+        }
+        let (dir, _) = generate_key("");
+        let server = Server { key_path: dir.join("id").to_string_lossy().into_owned(), ..server() };
+        assert!(key_opens_with(&server, ""));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn leading_tilde_expands_to_home() {
+        let home = || Some(std::ffi::OsString::from("/home/x"));
+        assert_eq!(expand_home("~/.ssh/id", home()), std::path::PathBuf::from("/home/x/.ssh/id"));
+        assert_eq!(expand_home("/abs/id", home()), std::path::PathBuf::from("/abs/id"));
     }
 }
