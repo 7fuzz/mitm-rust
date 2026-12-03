@@ -27,6 +27,15 @@ struct OpenSession {
     _launch: Launch,
 }
 
+/// Asked in the UI when a key is encrypted and no passphrase is stored, so it never has to be typed in the terminal.
+struct PassphrasePrompt {
+    server: Server,
+    passphrase: String,
+    error: Option<String>,
+    reveal: bool,
+    focused: bool,
+}
+
 #[derive(Default)]
 pub struct SshState {
     pub servers: Vec<Server>,
@@ -36,6 +45,7 @@ pub struct SshState {
     next_id: u64,
     filter: String,
     form: Option<ServerForm>,
+    passphrase_prompt: Option<PassphrasePrompt>,
     error: Option<String>,
     unlock_password: String,
     unlock_error: Option<String>,
@@ -101,6 +111,14 @@ impl SshState {
     }
 
     fn open(&mut self, ctx: &egui::Context, server: &Server) {
+        if server.passphrase.is_empty() && !launch::key_opens_with(server, "") {
+            self.passphrase_prompt = Some(PassphrasePrompt { server: server.clone(), passphrase: String::new(), error: None, reveal: false, focused: false });
+        } else {
+            self.open_session(ctx, server);
+        }
+    }
+
+    fn open_session(&mut self, ctx: &egui::Context, server: &Server) {
         let id = self.next_id;
         self.next_id += 1;
         match spawn(ctx, server, id, self.prefs.scrollback) {
@@ -193,7 +211,53 @@ impl SshState {
         }
     }
 
+    fn passphrase_window(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = &mut self.passphrase_prompt else { return };
+        let (mut submit, mut cancel) = (false, false);
+        egui::Window::new(format!("Passphrase for {}", prompt.server.name)).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                let edit = ui.add(egui::TextEdit::singleline(&mut prompt.passphrase).password(!prompt.reveal).hint_text("key passphrase"));
+                if !std::mem::replace(&mut prompt.focused, true) {
+                    edit.request_focus();
+                }
+                if ui.small_button(if prompt.reveal { "Hide" } else { "Show" }).clicked() {
+                    prompt.reveal = !prompt.reveal;
+                }
+                submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
+            if let Some(error) = &prompt.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+            ui.horizontal(|ui| {
+                submit |= ui.add_enabled(!prompt.passphrase.is_empty(), egui::Button::new("Connect")).clicked();
+                cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+            });
+        });
+        if cancel {
+            self.passphrase_prompt = None;
+        } else if submit {
+            self.submit_passphrase(ctx);
+        }
+    }
+
+    fn submit_passphrase(&mut self, ctx: &egui::Context) {
+        let Some(prompt) = &mut self.passphrase_prompt else { return };
+        if prompt.passphrase.is_empty() {
+            return;
+        }
+        if launch::key_opens_with(&prompt.server, &prompt.passphrase) {
+            let mut prompt = self.passphrase_prompt.take().expect("prompt present");
+            prompt.server.passphrase = std::mem::take(&mut prompt.passphrase);
+            self.open_session(ctx, &prompt.server);
+        } else {
+            prompt.error = Some("Wrong passphrase".into());
+            prompt.passphrase.clear();
+            prompt.focused = false;
+        }
+    }
+
     fn windows(&mut self, ctx: &egui::Context, db: &Db) {
+        self.passphrase_window(ctx);
         let Some(form) = &mut self.form else { return };
         let mut outcome = None;
         egui::Window::new("Server").collapsible(false).resizable(false).show(ctx, |ui| outcome = form.show(ui));
@@ -282,5 +346,35 @@ mod tests {
         state.connect_pending(&ctx);
         assert!(state.error.as_deref().unwrap().contains("ghost"));
         assert!(state.pending_connect.is_none());
+    }
+
+    #[test]
+    fn encrypted_key_without_stored_passphrase_prompts_in_the_ui_and_checks_the_answer() {
+        let dir = std::env::temp_dir().join(format!("mitm-ssh-prompt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("id");
+        let generated = std::process::Command::new("ssh-keygen").args(["-q", "-t", "ed25519", "-N", "pw", "-f"]).arg(&path).status();
+        if !generated.is_ok_and(|s| s.success()) {
+            return;
+        }
+        let server = Server { name: "web".into(), host: "127.0.0.1".into(), private_key: std::fs::read_to_string(&path).unwrap(), ..Server::default() };
+        let ctx = egui::Context::default();
+        let mut state = SshState::default();
+        state.open(&ctx, &server);
+        assert!(state.sessions.is_empty());
+        assert!(state.passphrase_prompt.is_some());
+
+        state.passphrase_prompt.as_mut().unwrap().passphrase = "nope".into();
+        state.submit_passphrase(&ctx);
+        assert!(state.sessions.is_empty());
+        assert_eq!(state.passphrase_prompt.as_ref().unwrap().error.as_deref(), Some("Wrong passphrase"));
+
+        state.passphrase_prompt.as_mut().unwrap().passphrase = "pw".into();
+        state.submit_passphrase(&ctx);
+        assert!(state.passphrase_prompt.is_none());
+        assert_eq!(state.sessions.len(), 1);
+        assert_eq!(state.sessions[0].server.passphrase, "pw");
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
