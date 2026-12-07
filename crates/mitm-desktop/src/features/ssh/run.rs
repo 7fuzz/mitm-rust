@@ -6,12 +6,16 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use egui::{Key, Modifiers};
 
 use super::keyfile::create_private_dir;
 use super::launch::{self, Launch};
+use mitm_core::agent_control::host::{ExecError, RunOutput};
+use tokio::sync::oneshot;
+
 use super::store::Server;
 
 const OUTPUT_CAP: usize = 8 << 20;
@@ -47,6 +51,7 @@ struct Run {
     truncated: bool,
     status: Status,
     path: Option<PathBuf>,
+    by_agent: bool,
     events: mpsc::Receiver<Event>,
 }
 
@@ -60,6 +65,7 @@ impl Run {
             truncated: false,
             status: Status::Running,
             path: None,
+            by_agent: false,
             events,
         };
         (run, tx)
@@ -172,7 +178,7 @@ impl RunShell {
         let mut stdin = child.stdin.take().expect("stdin piped");
         pump(child.stdout.take().expect("stdout piped"), &shared, ctx, true);
         pump(child.stderr.take().expect("stderr piped"), &shared, ctx, false);
-        stdin.write_all(b"exec 2>&1\n").map_err(|e| e.to_string())?;
+        stdin.write_all(b"exec 2>&1\nexport PAGER=cat SYSTEMD_PAGER=cat GIT_PAGER=cat\n").map_err(|e| e.to_string())?;
         Ok(Self { child, stdin, shared, _keep: Box::new(keep) })
     }
 
@@ -199,6 +205,9 @@ impl Drop for RunShell {
         self.shared.killed.store(true, Ordering::Relaxed);
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // A grandchild can keep the output pipe open after the shell is gone, so the run is ended here.
+        self.shared.alive.store(false, Ordering::Relaxed);
+        self.shared.finish(Event::Exited(None));
     }
 }
 
@@ -293,23 +302,26 @@ fn tail(text: &str, lines: usize) -> (&str, usize) {
     (&text[start..], total)
 }
 
+struct AgentJob {
+    serial: u64,
+    reply: oneshot::Sender<Result<RunOutput, ExecError>>,
+    deadline: Instant,
+    timed_out: bool,
+}
+
 #[derive(Default)]
 pub struct RunPanel {
     pub open: bool,
     input: String,
     runs: Vec<Run>,
     shell: Option<RunShell>,
+    agent_job: Option<AgentJob>,
     next_serial: u64,
     error: Option<String>,
 }
 
 impl RunPanel {
-    pub fn show(&mut self, ui: &mut egui::Ui, server: &Server, auto_copy: bool) {
-        for run in &mut self.runs {
-            if run.poll() {
-                run.finish(&server.name, auto_copy, ui.ctx());
-            }
-        }
+    pub fn show(&mut self, ui: &mut egui::Ui, server: &Server) {
         let busy = self.runs.iter().any(Run::running);
         let input_id = ui.make_persistent_id("ssh_run_input");
         let submit = ui.memory(|m| m.has_focus(input_id)) && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
@@ -360,20 +372,111 @@ impl RunPanel {
     }
 
     fn start(&mut self, ctx: &egui::Context, server: &Server) -> Result<(), String> {
+        let block = self.input.trim_end().to_string();
+        self.begin(ctx, server, block, false)?;
+        self.input.clear();
+        Ok(())
+    }
+
+    fn begin(&mut self, ctx: &egui::Context, server: &Server, block: String, by_agent: bool) -> Result<u64, String> {
         if !self.shell.as_ref().is_some_and(RunShell::alive) {
             let (command, launch) = command_for(server)?;
             self.shell = Some(RunShell::spawn(command, launch, ctx)?);
         }
-        let block = self.input.trim_end().to_string();
-        let (run, events) = Run::new(self.next_serial, block.clone());
+        let (mut run, events) = Run::new(self.next_serial, block.clone());
+        run.by_agent = by_agent;
         self.next_serial += 1;
         self.shell.as_mut().expect("shell started").submit(&block, events)?;
-        self.input.clear();
+        let serial = run.serial;
         self.runs.insert(0, run);
         self.runs.truncate(HISTORY);
         self.error = None;
-        Ok(())
+        Ok(serial)
     }
+
+    /// Advances every run and answers the agent when its run has ended or ran out of time.
+    pub fn tick(&mut self, server: &str, auto_copy: bool, ctx: &egui::Context) {
+        for run in &mut self.runs {
+            if run.poll() {
+                run.finish(server, auto_copy && !run.by_agent, ctx);
+            }
+        }
+        let Some(job) = &mut self.agent_job else { return };
+        let outcome = self.runs.iter().find(|r| r.serial == job.serial).and_then(|run| agent_result(run, job.timed_out));
+        match outcome {
+            Some(result) => {
+                let job = self.agent_job.take().expect("job present");
+                let _ = job.reply.send(result);
+            }
+            None if !job.timed_out && Instant::now() >= job.deadline => {
+                job.timed_out = true;
+                self.shell = None;
+            }
+            None => ctx.request_repaint_after(Duration::from_millis(100)),
+        }
+    }
+
+    pub fn start_agent(&mut self, ctx: &egui::Context, server: &Server, command: &str, timeout: Duration, reply: oneshot::Sender<Result<RunOutput, ExecError>>) {
+        if self.agent_job.is_some() || self.runs.iter().any(Run::running) {
+            let _ = reply.send(Err(ExecError::Busy));
+            return;
+        }
+        match self.begin(ctx, server, command.to_string(), true) {
+            Ok(serial) => self.agent_job = Some(AgentJob { serial, reply, deadline: Instant::now() + timeout, timed_out: false }),
+            Err(e) => {
+                let _ = reply.send(Err(ExecError::Disconnected(e)));
+            }
+        }
+    }
+
+    pub fn agent_running(&self) -> Option<&str> {
+        let job = self.agent_job.as_ref()?;
+        self.runs.iter().find(|r| r.serial == job.serial).map(|r| r.block.as_str())
+    }
+}
+
+fn agent_result(run: &Run, timed_out: bool) -> Option<Result<RunOutput, ExecError>> {
+    match &run.status {
+        Status::Running => None,
+        Status::Failed(error) => Some(Err(ExecError::Disconnected(error.clone()))),
+        Status::Exited(None) if timed_out => Some(Err(ExecError::TimedOut)),
+        Status::Exited(None) => Some(Err(ExecError::Disconnected("The shell was stopped".into()))),
+        Status::Exited(Some(code)) if *code != 0 && asks_for_sudo_password(&run.output) => Some(Err(ExecError::SudoNeedsPassword)),
+        Status::Exited(code) => Some(Ok(RunOutput { text: strip_ansi(&run.output), exit: *code, truncated: run.truncated })),
+    }
+}
+
+fn asks_for_sudo_password(output: &str) -> bool {
+    output.contains("sudo: a password is required") || output.contains("sudo: a terminal is required")
+}
+
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\x1b' {
+            out.push(c);
+            continue;
+        }
+        match chars.next() {
+            Some('[') => {
+                for c in chars.by_ref() {
+                    if ('\x40'..='\x7e').contains(&c) {
+                        break;
+                    }
+                }
+            }
+            Some(']') => {
+                while let Some(c) = chars.next() {
+                    if c == '\x07' || (c == '\x1b' && chars.next_if_eq(&'\\').is_some()) {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Returns true when the run's command should go back into the input.
@@ -499,6 +602,70 @@ mod tests {
         drop(shell);
         wait(&mut run);
         assert_eq!(run.status, Status::Exited(None));
+    }
+
+    fn agent_panel() -> (RunPanel, egui::Context) {
+        let panel = RunPanel { shell: Some(local_shell()), ..RunPanel::default() };
+        (panel, egui::Context::default())
+    }
+
+    fn agent_run(panel: &mut RunPanel, ctx: &egui::Context, command: &str, timeout: Duration) -> Result<RunOutput, ExecError> {
+        let (reply, mut answer) = oneshot::channel();
+        panel.start_agent(ctx, &Server::default(), command, timeout, reply);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            panel.tick("web", false, ctx);
+            if let Ok(result) = answer.try_recv() {
+                return result;
+            }
+            assert!(Instant::now() < deadline, "agent run never answered");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    #[test]
+    fn an_agent_command_returns_its_output_and_exit_code_and_shows_in_the_history() {
+        let (mut panel, ctx) = agent_panel();
+        let out = agent_run(&mut panel, &ctx, "echo hi; echo oops >&2; (exit 4)", Duration::from_secs(20)).unwrap();
+        assert_eq!(out, RunOutput { text: "hi\noops\n".into(), exit: Some(4), truncated: false });
+        assert!(panel.runs[0].by_agent);
+        assert_eq!(panel.runs[0].block, "echo hi; echo oops >&2; (exit 4)");
+    }
+
+    #[test]
+    fn the_agent_gets_busy_while_a_command_runs() {
+        let (mut panel, ctx) = agent_panel();
+        let (first, _kept) = oneshot::channel();
+        panel.start_agent(&ctx, &Server::default(), "sleep 5", Duration::from_secs(20), first);
+        let (second, mut answer) = oneshot::channel();
+        panel.start_agent(&ctx, &Server::default(), "echo no", Duration::from_secs(20), second);
+        assert_eq!(answer.try_recv().unwrap(), Err(ExecError::Busy));
+    }
+
+    #[test]
+    fn a_command_past_its_timeout_is_stopped_and_reported() {
+        let (mut panel, ctx) = agent_panel();
+        let result = agent_run(&mut panel, &ctx, "sleep 30", Duration::from_millis(200));
+        assert_eq!(result, Err(ExecError::TimedOut));
+    }
+
+    #[test]
+    fn a_sudo_password_prompt_is_reported_instead_of_returned() {
+        let (mut panel, ctx) = agent_panel();
+        let result = agent_run(&mut panel, &ctx, "echo 'sudo: a password is required' >&2; (exit 1)", Duration::from_secs(20));
+        assert_eq!(result, Err(ExecError::SudoNeedsPassword));
+    }
+
+    #[test]
+    fn terminal_escapes_are_stripped_from_what_the_agent_sees() {
+        assert_eq!(strip_ansi("\x1b[1;31mred\x1b[0m \x1b]0;title\x07plain \x1b]8;;u\x1b\\link"), "red plain link");
+    }
+
+    #[test]
+    fn pagers_are_off_in_the_remote_shell() {
+        let (mut panel, ctx) = agent_panel();
+        let out = agent_run(&mut panel, &ctx, "echo $PAGER $SYSTEMD_PAGER", Duration::from_secs(20)).unwrap();
+        assert_eq!(out.text, "cat cat\n");
     }
 
     #[test]

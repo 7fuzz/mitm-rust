@@ -28,6 +28,7 @@ impl MitmApp {
         let mut state = startup_state(self.rt.handle(), &self.core);
         prefs::carry_over(&mut self.state, &mut state);
         self.state = state;
+        self.state.ssh.attach_agent(&self.core, ctx);
         self.state.data.status = Some(("Factory reset complete".to_string(), Tone::Success));
     }
 }
