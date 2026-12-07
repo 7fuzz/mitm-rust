@@ -1,0 +1,244 @@
+//! Per-session control of what an agent may do in that tab. This window is the only place a grant changes; nothing that
+//! arrives on the control socket can open it, enable a tab or change a mode.
+use std::time::Duration;
+
+use eframe::egui::{self, RichText};
+use mitm_core::agent_control::{Grants, Mode};
+
+use crate::ui::icons;
+use crate::widgets::button::{danger_filled, icon_button};
+use crate::widgets::segmented::segmented;
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Expiry {
+    #[default]
+    HalfHour,
+    TwoHours,
+    WhileOpen,
+}
+
+impl Expiry {
+    fn label(self) -> &'static str {
+        match self {
+            Expiry::HalfHour => "30 minutes",
+            Expiry::TwoHours => "2 hours",
+            Expiry::WhileOpen => "Until the tab closes",
+        }
+    }
+
+    fn ttl(self) -> Option<Duration> {
+        match self {
+            Expiry::HalfHour => Some(Duration::from_secs(30 * 60)),
+            Expiry::TwoHours => Some(Duration::from_secs(2 * 3600)),
+            Expiry::WhileOpen => None,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct AgentUi {
+    pub open: bool,
+    name: String,
+    passphrase: String,
+    reveal: bool,
+    expiry: Expiry,
+    /// Shown once after enabling so the user can hand it to the agent; never kept past the window.
+    issued: Option<String>,
+    agent: Option<String>,
+    confirm_full: bool,
+    error: Option<String>,
+}
+
+pub fn mode_label(mode: Mode) -> &'static str {
+    match mode {
+        Mode::ReadOnly => "Read-only",
+        Mode::Ask => "Ask",
+        Mode::Full => "Full",
+    }
+}
+
+fn random_passphrase() -> String {
+    let raw = uuid::Uuid::new_v4().simple().to_string();
+    raw[..20].as_bytes().chunks(5).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join("-")
+}
+
+impl AgentUi {
+    /// The agent's name and mode while the tab is granted; forgets what it held once the grant is gone.
+    pub fn granted(&mut self, grants: &Grants, tab: &str) -> Option<(String, Mode)> {
+        match (grants.mode(tab), &self.agent) {
+            (Some(mode), Some(agent)) => Some((agent.clone(), mode)),
+            _ => {
+                self.agent = None;
+                self.issued = None;
+                self.confirm_full = false;
+                None
+            }
+        }
+    }
+
+    fn enable(&mut self, grants: &Grants, tab: &str) {
+        match grants.allow(tab, &self.name, &self.passphrase, self.expiry.ttl()) {
+            Ok(()) => {
+                self.agent = Some(self.name.trim().to_string());
+                self.issued = Some(self.passphrase.trim().to_string());
+                self.passphrase.clear();
+                self.reveal = false;
+                self.error = None;
+            }
+            Err(e) => self.error = Some(e),
+        }
+    }
+
+    fn choose_mode(&mut self, grants: &Grants, tab: &str, mode: Mode) {
+        if mode == Mode::Full {
+            self.confirm_full = true;
+        } else {
+            self.confirm_full = false;
+            let _ = grants.set_mode(tab, mode);
+        }
+    }
+
+    fn confirm_full_mode(&mut self, grants: &Grants, tab: &str) {
+        self.confirm_full = false;
+        let _ = grants.set_mode(tab, Mode::Full);
+    }
+
+    pub fn revoke(&mut self, grants: &Grants, tab: &str) {
+        grants.revoke(tab);
+        self.granted(grants, tab);
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context, id: u64, title: &str, grants: &Grants, tab: &str) {
+        let mut open = self.open;
+        egui::Window::new(format!("Agent access · {title}")).id(egui::Id::new(("agent_access", id))).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+            match self.granted(grants, tab) {
+                Some((agent, mode)) => self.granted_view(ui, grants, tab, &agent, mode),
+                None => self.enable_view(ui, grants, tab),
+            }
+        });
+        self.open = open;
+    }
+
+    fn enable_view(&mut self, ui: &mut egui::Ui, grants: &Grants, tab: &str) {
+        ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("Agent name").char_limit(40));
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut self.passphrase).password(!self.reveal).hint_text("Passphrase"));
+            let (icon, hover) = if self.reveal { (icons::EYE_SLASH, "Hide") } else { (icons::EYE, "Show") };
+            if icon_button(ui, icon, hover).clicked() {
+                self.reveal = !self.reveal;
+            }
+            if icon_button(ui, icons::ARROW_CLOCKWISE, "Generate").clicked() {
+                self.passphrase = random_passphrase();
+                self.reveal = true;
+            }
+        });
+        egui::ComboBox::from_id_salt("agent_expiry").selected_text(self.expiry.label()).show_ui(ui, |ui| {
+            for expiry in [Expiry::HalfHour, Expiry::TwoHours, Expiry::WhileOpen] {
+                ui.selectable_value(&mut self.expiry, expiry, expiry.label());
+            }
+        });
+        let ready = !self.name.trim().is_empty() && !self.passphrase.trim().is_empty();
+        if ui.add_enabled(ready, egui::Button::new("Enable")).on_disabled_hover_text("Name and passphrase are required").clicked() {
+            self.enable(grants, tab);
+        }
+        if let Some(error) = &self.error {
+            ui.colored_label(ui.visuals().error_fg_color, error);
+        }
+    }
+
+    fn granted_view(&mut self, ui: &mut egui::Ui, grants: &Grants, tab: &str, agent: &str, mode: Mode) {
+        ui.label(RichText::new(agent).strong());
+        if let Some(passphrase) = self.issued.clone() {
+            ui.horizontal(|ui| {
+                ui.add(egui::Label::new(RichText::new(&passphrase).monospace()).selectable(true));
+                if icon_button(ui, icons::COPY, "Copy").clicked() {
+                    ui.ctx().copy_text(passphrase);
+                }
+                if icon_button(ui, icons::EYE_SLASH, "Hide for good").clicked() {
+                    self.issued = None;
+                }
+            });
+        }
+        let mut chosen = if self.confirm_full { Mode::Full } else { mode };
+        let options = [(Mode::ReadOnly, mode_label(Mode::ReadOnly)), (Mode::Ask, mode_label(Mode::Ask)), (Mode::Full, mode_label(Mode::Full))];
+        if segmented(ui, &mut chosen, &options) {
+            self.choose_mode(grants, tab, chosen);
+        }
+        if self.confirm_full {
+            ui.horizontal(|ui| {
+                if ui.add(danger_filled(ui, "Run anything")).clicked() {
+                    self.confirm_full_mode(grants, tab);
+                }
+                if ui.button("Cancel").clicked() {
+                    self.confirm_full = false;
+                }
+            });
+        }
+        if ui.button("Revoke").clicked() {
+            self.revoke(grants, tab);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const TAB: &str = "ssh:web#1";
+
+    fn filled(name: &str, passphrase: &str) -> AgentUi {
+        AgentUi { name: name.into(), passphrase: passphrase.into(), ..AgentUi::default() }
+    }
+
+    #[test]
+    fn enabling_grants_read_only_and_reveals_the_passphrase_once() {
+        let grants = Grants::default();
+        let mut ui = filled(" claude-code ", " orchid-falcon-7 ");
+        ui.enable(&grants, TAB);
+        assert_eq!(ui.granted(&grants, TAB), Some(("claude-code".to_string(), Mode::ReadOnly)));
+        assert_eq!(ui.issued.as_deref(), Some("orchid-falcon-7"));
+        assert!(ui.passphrase.is_empty());
+        assert_eq!(grants.authenticate(TAB, "orchid-falcon-7"), Ok("claude-code".to_string()));
+    }
+
+    #[test]
+    fn weak_input_is_refused_and_nothing_is_granted() {
+        let grants = Grants::default();
+        let mut ui = filled("claude-code", "short");
+        ui.enable(&grants, TAB);
+        assert!(ui.error.is_some());
+        assert_eq!(grants.mode(TAB), None);
+        assert_eq!(ui.granted(&grants, TAB), None);
+    }
+
+    #[test]
+    fn full_needs_a_second_step_and_other_modes_apply_at_once() {
+        let grants = Grants::default();
+        let mut ui = filled("claude-code", "orchid-falcon-7");
+        ui.enable(&grants, TAB);
+        ui.choose_mode(&grants, TAB, Mode::Full);
+        assert_eq!(grants.mode(TAB), Some(Mode::ReadOnly));
+        ui.confirm_full_mode(&grants, TAB);
+        assert_eq!(grants.mode(TAB), Some(Mode::Full));
+        ui.choose_mode(&grants, TAB, Mode::Ask);
+        assert_eq!(grants.mode(TAB), Some(Mode::Ask));
+        assert!(!ui.confirm_full);
+    }
+
+    #[test]
+    fn revoking_or_losing_the_grant_forgets_the_agent_and_the_passphrase() {
+        let grants = Grants::default();
+        let mut ui = filled("claude-code", "orchid-falcon-7");
+        ui.enable(&grants, TAB);
+        grants.revoke(TAB);
+        assert_eq!(ui.granted(&grants, TAB), None);
+        assert!(ui.issued.is_none() && ui.agent.is_none());
+    }
+
+    #[test]
+    fn generated_passphrases_are_long_enough_and_differ() {
+        let (a, b) = (random_passphrase(), random_passphrase());
+        assert!(a.len() >= 8 && a != b);
+        assert!(Grants::default().allow(TAB, "x", &a, None).is_ok());
+    }
+}
