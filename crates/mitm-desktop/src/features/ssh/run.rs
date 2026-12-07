@@ -1,12 +1,11 @@
-//! Run block: a pasted set of shell commands runs on the server over a shared ssh connection and comes back as one
-//! result, so a multi-command paste (heredocs included) can be handed on in a single copy.
-use std::io::{BufRead, Read};
+//! Run block: a pasted set of shell commands runs in one long-lived remote shell per session and comes back as a single
+//! result, so a multi-command paste (heredocs included) can be handed on in one copy. Functions, variables and the
+//! working directory carry over from one run to the next.
+use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
-use std::sync::{mpsc, Arc};
-use std::thread::JoinHandle;
-use std::time::Duration;
+use std::sync::{mpsc, Arc, Mutex};
 
 use base64::Engine;
 use egui::{Key, Modifiers};
@@ -18,10 +17,15 @@ use super::store::Server;
 const OUTPUT_CAP: usize = 8 << 20;
 const HISTORY: usize = 20;
 const SHOWN_LINES: usize = 500;
+const INPUT_MAX_HEIGHT: f32 = 120.0;
 const CONNECTION_KEPT_SECS: u32 = 120;
+const TOOLTIP_CHARS: usize = 2000;
 
 /// Askpass helpers are named by tag, so runs keep clear of the session tags and the passphrase probes.
 static RUN_TAG: AtomicU16 = AtomicU16::new(50_000);
+
+/// What the remote end runs: whichever shell exists, reading its commands from stdin.
+const REMOTE_SHELL: &str = "exec \"$(command -v bash || command -v sh)\"";
 
 enum Event {
     Line(String),
@@ -43,22 +47,22 @@ struct Run {
     truncated: bool,
     status: Status,
     path: Option<PathBuf>,
-    stop: Arc<AtomicBool>,
     events: mpsc::Receiver<Event>,
 }
 
 impl Run {
-    fn start(serial: u64, mut command: Command, block: String, keep: impl Send + 'static, ctx: &egui::Context) -> Self {
+    fn new(serial: u64, block: String) -> (Self, mpsc::Sender<Event>) {
         let (tx, events) = mpsc::channel();
-        let stop = Arc::new(AtomicBool::new(false));
-        let (ctx, flag) = (ctx.clone(), stop.clone());
-        std::thread::spawn(move || {
-            let _keep = keep;
-            let last = execute(&mut command, &tx, &flag, &ctx);
-            let _ = tx.send(last);
-            ctx.request_repaint();
-        });
-        Self { serial, block, output: String::new(), truncated: false, status: Status::Running, path: None, stop, events }
+        let run = Self {
+            serial,
+            block,
+            output: String::new(),
+            truncated: false,
+            status: Status::Running,
+            path: None,
+            events,
+        };
+        (run, tx)
     }
 
     /// Returns true on the poll that sees the run end.
@@ -102,61 +106,117 @@ impl Run {
 
 impl Drop for Run {
     fn drop(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
         if let Some(path) = &self.path {
             let _ = std::fs::remove_file(path);
         }
     }
 }
 
-fn execute(command: &mut Command, tx: &mpsc::Sender<Event>, stop: &AtomicBool, ctx: &egui::Context) -> Event {
-    command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    let mut child = match command.spawn() {
-        Ok(child) => child,
-        Err(e) => return Event::Failed(e.to_string()),
-    };
-    let readers = [
-        pump(child.stdout.take().expect("stdout piped"), tx, ctx),
-        pump(child.stderr.take().expect("stderr piped"), tx, ctx),
-    ];
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break Ok(status),
-            Ok(None) if stop.load(Ordering::Relaxed) => {
-                let _ = child.kill();
-                break child.wait();
-            }
-            Ok(None) => std::thread::sleep(Duration::from_millis(50)),
-            Err(e) => break Err(e),
+/// Where the shell's output goes: to whichever run is in flight, with a marker line telling where it ends.
+struct Shared {
+    current: Mutex<Option<mpsc::Sender<Event>>>,
+    marker: String,
+    alive: AtomicBool,
+    killed: AtomicBool,
+}
+
+impl Shared {
+    fn send(&self, event: Event) {
+        if let Some(tx) = self.current.lock().unwrap().as_ref() {
+            let _ = tx.send(event);
         }
-    };
-    for reader in readers {
-        let _ = reader.join();
     }
-    match status {
-        Ok(status) => Event::Exited(status.code()),
-        Err(e) => Event::Failed(e.to_string()),
+
+    fn finish(&self, event: Event) {
+        if let Some(tx) = self.current.lock().unwrap().take() {
+            let _ = tx.send(event);
+        }
+    }
+
+    fn line(&self, line: String) {
+        match line.find(&self.marker) {
+            Some(at) => {
+                if at > 0 {
+                    self.send(Event::Line(line[..at].to_string()));
+                }
+                self.finish(Event::Exited(line[at + self.marker.len()..].trim().parse().ok()));
+            }
+            None => self.send(Event::Line(line)),
+        }
+    }
+
+    fn ended(&self) {
+        self.alive.store(false, Ordering::Relaxed);
+        let event = if self.killed.load(Ordering::Relaxed) { Event::Exited(None) } else { Event::Failed("Shell ended".into()) };
+        self.finish(event);
     }
 }
 
-fn pump(pipe: impl Read + Send + 'static, tx: &mpsc::Sender<Event>, ctx: &egui::Context) -> JoinHandle<()> {
-    let (tx, ctx) = (tx.clone(), ctx.clone());
+struct RunShell {
+    child: Child,
+    stdin: ChildStdin,
+    shared: Arc<Shared>,
+    _keep: Box<dyn Send>,
+}
+
+impl RunShell {
+    fn spawn(mut command: Command, keep: impl Send + 'static, ctx: &egui::Context) -> Result<Self, String> {
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        let mut child = command.spawn().map_err(|e| e.to_string())?;
+        let shared = Arc::new(Shared {
+            current: Mutex::new(None),
+            marker: format!("__MITM_END_{}__", uuid::Uuid::new_v4().simple()),
+            alive: AtomicBool::new(true),
+            killed: AtomicBool::new(false),
+        });
+        let mut stdin = child.stdin.take().expect("stdin piped");
+        pump(child.stdout.take().expect("stdout piped"), &shared, ctx, true);
+        pump(child.stderr.take().expect("stderr piped"), &shared, ctx, false);
+        stdin.write_all(b"exec 2>&1\n").map_err(|e| e.to_string())?;
+        Ok(Self { child, stdin, shared, _keep: Box::new(keep) })
+    }
+
+    fn alive(&self) -> bool {
+        self.shared.alive.load(Ordering::Relaxed)
+    }
+
+    /// The block travels as one base64 line evaluated with stdin closed, so a command that reads stdin cannot swallow
+    /// what follows, and definitions made by the block stay in the shell.
+    fn submit(&mut self, block: &str, events: mpsc::Sender<Event>) -> Result<(), String> {
+        *self.shared.current.lock().unwrap() = Some(events);
+        let script = base64::engine::general_purpose::STANDARD.encode(block);
+        let line = format!("eval \"$(printf %s {script} | base64 -d)\" </dev/null; printf '{}%s\\n' $?\n", self.shared.marker);
+        let sent = self.stdin.write_all(line.as_bytes()).and_then(|()| self.stdin.flush());
+        sent.map_err(|e| {
+            self.shared.current.lock().unwrap().take();
+            format!("Shell is gone: {e}")
+        })
+    }
+}
+
+impl Drop for RunShell {
+    fn drop(&mut self) {
+        self.shared.killed.store(true, Ordering::Relaxed);
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+fn pump(pipe: impl Read + Send + 'static, shared: &Arc<Shared>, ctx: &egui::Context, is_stdout: bool) {
+    let (shared, ctx) = (shared.clone(), ctx.clone());
     std::thread::spawn(move || {
         let mut reader = std::io::BufReader::new(pipe);
         let mut line = Vec::new();
         while matches!(reader.read_until(b'\n', &mut line), Ok(n) if n > 0) {
-            let _ = tx.send(Event::Line(String::from_utf8_lossy(&line).into_owned()));
+            shared.line(String::from_utf8_lossy(&line).into_owned());
             ctx.request_repaint();
             line.clear();
         }
-    })
-}
-
-/// The block travels as an argument rather than on stdin, so a command that reads stdin cannot swallow the rest of
-/// it. Stderr is folded into stdout on the remote side to keep the two in the order they were produced.
-fn remote_command(block: &str) -> String {
-    let script = base64::engine::general_purpose::STANDARD.encode(format!("exec 2>&1\n{block}\n"));
-    format!("exec \"$(command -v bash || command -v sh)\" -c \"$(printf %s {script} | base64 -d)\"")
+        if is_stdout {
+            shared.ended();
+            ctx.request_repaint();
+        }
+    });
 }
 
 fn runtime_dir() -> PathBuf {
@@ -191,7 +251,7 @@ fn connection_options(control_dir: &Path, interactive_auth: bool) -> Vec<String>
     options
 }
 
-fn command_for(server: &Server, block: &str) -> Result<(Command, Launch), String> {
+fn command_for(server: &Server) -> Result<(Command, Launch), String> {
     let dir = runtime_dir();
     if let Some(parent) = dir.parent().filter(|_| std::env::var_os("XDG_RUNTIME_DIR").is_none()) {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
@@ -200,7 +260,7 @@ fn command_for(server: &Server, block: &str) -> Result<(Command, Launch), String
     let launch = launch::prepare(server, RUN_TAG.fetch_add(1, Ordering::Relaxed))?;
     let mut args = connection_options(&dir, !launch.env.is_empty());
     args.extend(launch.args.iter().cloned());
-    args.push(remote_command(block));
+    args.push(REMOTE_SHELL.to_string());
     let mut command = Command::new("ssh");
     command.args(args).envs(launch.env.iter().cloned());
     Ok((command, launch))
@@ -238,6 +298,7 @@ pub struct RunPanel {
     pub open: bool,
     input: String,
     runs: Vec<Run>,
+    shell: Option<RunShell>,
     next_serial: u64,
     error: Option<String>,
 }
@@ -249,50 +310,74 @@ impl RunPanel {
                 run.finish(&server.name, auto_copy, ui.ctx());
             }
         }
+        let busy = self.runs.iter().any(Run::running);
         let input_id = ui.make_persistent_id("ssh_run_input");
         let submit = ui.memory(|m| m.has_focus(input_id)) && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
         ui.add_space(4.0);
-        ui.add(
-            egui::TextEdit::multiline(&mut self.input)
-                .id(input_id)
-                .font(egui::TextStyle::Monospace)
-                .hint_text("Commands")
-                .desired_rows(4)
-                .desired_width(f32::INFINITY),
-        );
         ui.horizontal(|ui| {
-            let ready = !self.input.trim().is_empty();
+            let ready = !busy && !self.input.trim().is_empty();
             if ui.add_enabled(ready, egui::Button::new("Run")).on_hover_text("Ctrl+Enter").clicked() || (submit && ready) {
                 self.run(ui.ctx(), server);
+            }
+            if busy && ui.button("Stop").clicked() {
+                self.shell = None;
+            }
+            if self.shell.is_some() && ui.button("New shell").on_hover_text("Forget functions, variables and the working directory").clicked() {
+                self.shell = None;
             }
             if let Some(error) = &self.error {
                 ui.colored_label(ui.visuals().error_fg_color, error);
             }
         });
+        egui::ScrollArea::vertical().id_salt("ssh_run_input_scroll").max_height(INPUT_MAX_HEIGHT).show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut self.input)
+                    .id(input_id)
+                    .font(egui::TextStyle::Monospace)
+                    .hint_text("Commands")
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
+        });
         ui.separator();
+        let mut reuse = None;
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for (index, run) in self.runs.iter().enumerate() {
-                run_view(ui, run, index == 0);
+                if run_view(ui, run, index == 0) {
+                    reuse = Some(run.block.clone());
+                }
             }
         });
+        if let Some(block) = reuse {
+            self.input = block;
+        }
     }
 
     fn run(&mut self, ctx: &egui::Context, server: &Server) {
-        match command_for(server, self.input.trim_end()) {
-            Ok((command, launch)) => {
-                let serial = self.next_serial;
-                self.next_serial += 1;
-                let block = std::mem::take(&mut self.input);
-                self.runs.insert(0, Run::start(serial, command, block, launch, ctx));
-                self.runs.truncate(HISTORY);
-                self.error = None;
-            }
-            Err(e) => self.error = Some(e),
+        if let Err(e) = self.start(ctx, server) {
+            self.error = Some(e);
         }
+    }
+
+    fn start(&mut self, ctx: &egui::Context, server: &Server) -> Result<(), String> {
+        if !self.shell.as_ref().is_some_and(RunShell::alive) {
+            let (command, launch) = command_for(server)?;
+            self.shell = Some(RunShell::spawn(command, launch, ctx)?);
+        }
+        let block = self.input.trim_end().to_string();
+        let (run, events) = Run::new(self.next_serial, block.clone());
+        self.next_serial += 1;
+        self.shell.as_mut().expect("shell started").submit(&block, events)?;
+        self.input.clear();
+        self.runs.insert(0, run);
+        self.runs.truncate(HISTORY);
+        self.error = None;
+        Ok(())
     }
 }
 
-fn run_view(ui: &mut egui::Ui, run: &Run, newest: bool) {
+/// Returns true when the run's command should go back into the input.
+fn run_view(ui: &mut egui::Ui, run: &Run, newest: bool) -> bool {
     let first_line: String = run.block.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().chars().take(80).collect();
     let status = match &run.status {
         Status::Running => "running".to_string(),
@@ -300,7 +385,8 @@ fn run_view(ui: &mut egui::Ui, run: &Run, newest: bool) {
         Status::Exited(None) => "stopped".into(),
         Status::Failed(_) => "failed".into(),
     };
-    egui::CollapsingHeader::new(format!("{status}  {first_line}")).id_salt(run.serial).default_open(newest).show(ui, |ui| {
+    let mut reuse = false;
+    let header = egui::CollapsingHeader::new(format!("{status}  {first_line}")).id_salt(run.serial).default_open(newest).show(ui, |ui| {
         ui.horizontal(|ui| {
             if ui.small_button("Copy").clicked() {
                 ui.ctx().copy_text(run.output.clone());
@@ -310,9 +396,10 @@ fn run_view(ui: &mut egui::Ui, run: &Run, newest: bool) {
                     ui.ctx().copy_text(path.to_string_lossy().into_owned());
                 }
             }
-            if run.running() && ui.small_button("Stop").clicked() {
-                run.stop.store(true, Ordering::Relaxed);
+            if ui.small_button("Copy command").clicked() {
+                ui.ctx().copy_text(run.block.clone());
             }
+            reuse = ui.small_button("Edit").on_hover_text("Put the command back in the input").clicked();
         });
         if let Status::Failed(error) = &run.status {
             ui.colored_label(ui.visuals().error_fg_color, error);
@@ -323,87 +410,105 @@ fn run_view(ui: &mut egui::Ui, run: &Run, newest: bool) {
         }
         ui.add(egui::TextEdit::multiline(&mut &*shown).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).desired_rows(1));
     });
+    let full: String = run.block.chars().take(TOOLTIP_CHARS).collect();
+    header.header_response.on_hover_text(full);
+    reuse
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
-    fn run_locally(block: &str) -> (Run, String) {
-        let ctx = egui::Context::default();
-        let mut command = Command::new("sh");
-        command.arg("-c").arg(remote_command(block));
-        let mut run = Run::start(0, command, block.into(), (), &ctx);
+    fn local_shell() -> RunShell {
+        RunShell::spawn(Command::new("bash"), (), &egui::Context::default()).unwrap()
+    }
+
+    fn run_in(shell: &mut RunShell, block: &str) -> Run {
+        let (mut run, events) = Run::new(0, block.into());
+        shell.submit(block, events).unwrap();
+        wait(&mut run);
+        run
+    }
+
+    fn wait(run: &mut Run) {
+        let deadline = Instant::now() + Duration::from_secs(20);
         while !run.poll() {
+            assert!(Instant::now() < deadline, "run never finished");
             std::thread::sleep(Duration::from_millis(10));
         }
-        let output = run.output.clone();
-        (run, output)
     }
 
     #[test]
     fn several_commands_with_pipes_and_a_heredoc_run_as_pasted() {
-        let (run, output) = run_locally("echo one\nprintf 'a\\nb\\n' | sort -r\ncat <<'EOF'\nquoted $HOME\nEOF\n");
-        assert_eq!(output, "one\nb\na\nquoted $HOME\n");
+        let run = run_in(&mut local_shell(), "echo one\nprintf 'a\\nb\\n' | sort -r\ncat <<'EOF'\nquoted $HOME\nEOF\n");
+        assert_eq!(run.output, "one\nb\na\nquoted $HOME\n");
         assert_eq!(run.status, Status::Exited(Some(0)));
     }
 
     #[test]
+    fn a_function_defined_in_one_run_is_there_for_the_next() {
+        let mut shell = local_shell();
+        run_in(&mut shell, "Q() { echo \"query: $*\"; }\nname=db\ncd /tmp");
+        let run = run_in(&mut shell, "Q $name -e 'select 1'\npwd");
+        assert_eq!(run.output, "query: db -e select 1\n/tmp\n");
+    }
+
+    #[test]
     fn stderr_lands_in_order_with_stdout_and_the_exit_code_is_kept() {
-        let (run, output) = run_locally("echo before\necho oops >&2\necho after\nexit 3");
-        assert_eq!(output, "before\noops\nafter\n");
+        let mut shell = local_shell();
+        let run = run_in(&mut shell, "echo before\necho oops >&2\necho after\n(exit 3)");
+        assert_eq!(run.output, "before\noops\nafter\n");
         assert_eq!(run.status, Status::Exited(Some(3)));
     }
 
     #[test]
-    fn a_command_reading_stdin_cannot_swallow_the_rest_of_the_block() {
-        let (_, output) = run_locally("cat >/dev/null\necho still here");
-        assert_eq!(output, "still here\n");
+    fn output_without_a_final_newline_is_kept_as_is() {
+        let run = run_in(&mut local_shell(), "printf abc");
+        assert_eq!(run.output, "abc");
+    }
+
+    #[test]
+    fn a_command_reading_stdin_cannot_swallow_the_rest_of_the_block_or_the_next_one() {
+        let mut shell = local_shell();
+        let first = run_in(&mut shell, "cat >/dev/null\necho still here");
+        assert_eq!(first.output, "still here\n");
+        assert_eq!(run_in(&mut shell, "echo next").output, "next\n");
     }
 
     #[test]
     fn quotes_and_non_ascii_survive_the_trip() {
-        let (_, output) = run_locally("echo \"it's \\\"fine\\\" — ünï\"");
-        assert_eq!(output, "it's \"fine\" — ünï\n");
+        let run = run_in(&mut local_shell(), "echo \"it's \\\"fine\\\" — ünï\"");
+        assert_eq!(run.output, "it's \"fine\" — ünï\n");
     }
 
     #[test]
-    fn a_missing_program_fails_the_run_instead_of_hanging() {
-        let ctx = egui::Context::default();
-        let mut run = Run::start(0, Command::new("/nonexistent/ssh"), String::new(), (), &ctx);
-        while !run.poll() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(matches!(run.status, Status::Failed(_)));
+    fn a_block_that_exits_the_shell_fails_its_run_and_the_shell_is_replaceable() {
+        let mut shell = local_shell();
+        let run = run_in(&mut shell, "echo bye\nexit 0");
+        assert_eq!(run.status, Status::Failed("Shell ended".into()));
+        assert_eq!(run.output, "bye\n");
+        assert!(!shell.alive());
     }
 
     #[test]
-    fn stopping_ends_a_run_that_would_never_finish() {
-        let ctx = egui::Context::default();
-        let mut command = Command::new("sleep");
-        command.arg("30");
-        let mut run = Run::start(0, command, String::new(), (), &ctx);
-        run.stop.store(true, Ordering::Relaxed);
-        while !run.poll() {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+    fn dropping_the_shell_stops_a_run_that_would_never_finish() {
+        let mut shell = local_shell();
+        let (mut run, events) = Run::new(0, String::new());
+        shell.submit("sleep 30", events).unwrap();
+        drop(shell);
+        wait(&mut run);
         assert_eq!(run.status, Status::Exited(None));
     }
 
     #[test]
+    fn a_missing_program_fails_to_start() {
+        assert!(RunShell::spawn(Command::new("/nonexistent/ssh"), (), &egui::Context::default()).is_err());
+    }
+
+    #[test]
     fn output_past_the_cap_is_cut_with_a_marker() {
-        let (tx, events) = mpsc::channel();
-        drop(tx);
-        let mut run = Run {
-            serial: 0,
-            block: String::new(),
-            output: String::new(),
-            truncated: false,
-            status: Status::Running,
-            path: None,
-            stop: Arc::default(),
-            events,
-        };
+        let (mut run, _tx) = Run::new(0, String::new());
         let chunk = "x".repeat(1 << 20);
         for _ in 0..10 {
             run.push(&chunk);
@@ -430,13 +535,13 @@ mod tests {
     }
 
     #[test]
-    fn server_options_come_before_the_host_and_the_block_after_it() {
+    fn server_options_come_before_the_host_and_the_shell_after_it() {
         let server = Server { name: "web".into(), host: "10.0.0.5".into(), user: "deploy".into(), ..Server::default() };
-        let (command, _launch) = command_for(&server, "uptime").unwrap();
+        let (command, _launch) = command_for(&server).unwrap();
         let args: Vec<_> = command.get_args().map(|a| a.to_string_lossy().into_owned()).collect();
         let host = args.iter().position(|a| a == "deploy@10.0.0.5").unwrap();
         assert!(args.iter().position(|a| a == "ControlMaster=auto").unwrap() < host);
         assert_eq!(host, args.len() - 2);
-        assert!(args.last().unwrap().contains("base64 -d"));
+        assert_eq!(args.last().unwrap(), REMOTE_SHELL);
     }
 }
