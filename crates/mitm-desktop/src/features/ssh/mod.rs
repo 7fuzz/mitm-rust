@@ -1,6 +1,7 @@
 //! The SSH panel: saved servers on the left, one terminal per open session on the right. Sessions belong to
 //! `SshState`, not the dock, so switching dock tabs keeps them running.
 mod agent;
+mod agent_dialog;
 mod form;
 mod host;
 pub mod keyfile;
@@ -52,6 +53,7 @@ struct AgentLink {
     grants: Arc<Grants>,
     journal: Arc<Journal>,
     inbox: host::Inbox,
+    confirms: agent_dialog::Confirms,
 }
 
 #[derive(Default)]
@@ -97,13 +99,14 @@ pub fn show(ui: &mut egui::Ui, state: &mut SshState, db: &Db, on_unlock: impl Fn
 /// Runs every frame, shown or not, so the agent's commands finish and its requests are answered.
 pub fn poll(state: &mut SshState, ctx: &egui::Context) {
     state.tick(ctx);
+    state.confirm_window(ctx);
 }
 
 impl SshState {
     pub fn attach_agent(&mut self, core: &mitm_core::MitmCore, ctx: &egui::Context) {
         let (host, inbox) = host::link(ctx);
         core.set_agent_host(host);
-        self.agent = Some(AgentLink { grants: core.state.agent_grants.clone(), journal: core.state.agent_journal.clone(), inbox });
+        self.agent = Some(AgentLink { grants: core.state.agent_grants.clone(), journal: core.state.agent_journal.clone(), inbox, confirms: Default::default() });
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
@@ -127,9 +130,20 @@ impl SshState {
                         }
                     }
                 }
-                host::Request::Confirm { reply, .. } => drop(reply),
+                host::Request::Confirm { request, reply } => {
+                    agent.confirms.add(request, reply, ctx.input(|i| i.time));
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
+                }
             }
         }
+        agent.confirms.prune(&agent.grants);
+    }
+
+    fn confirm_window(&mut self, ctx: &egui::Context) {
+        let Some(agent) = &mut self.agent else { return };
+        let sessions = &self.sessions;
+        agent.confirms.show(ctx, |tab| sessions.iter().find(|s| tab_id(s.id, &s.server.name) == tab).map(|s| s.server.name.clone()).unwrap_or_default());
     }
 
     fn locked(db: &Db) -> bool {
