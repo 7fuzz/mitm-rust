@@ -33,6 +33,7 @@ impl Confirms {
         self.queue.push(Pending { request, reply, since: now });
     }
 
+    #[cfg(test)]
     pub fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }

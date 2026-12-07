@@ -9,6 +9,7 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
+use zeroize::Zeroize;
 use egui::{Key, Modifiers};
 
 use super::keyfile::create_private_dir;
@@ -120,7 +121,8 @@ impl Drop for Run {
 
 /// Where the shell's output goes: to whichever run is in flight, with a marker line telling where it ends.
 struct Shared {
-    current: Mutex<Option<mpsc::Sender<Event>>>,
+    /// One sender per submitted block, oldest first: the shell runs them in order, so output belongs to the front one.
+    current: Mutex<std::collections::VecDeque<mpsc::Sender<Event>>>,
     marker: String,
     alive: AtomicBool,
     killed: AtomicBool,
@@ -128,13 +130,13 @@ struct Shared {
 
 impl Shared {
     fn send(&self, event: Event) {
-        if let Some(tx) = self.current.lock().unwrap().as_ref() {
+        if let Some(tx) = self.current.lock().unwrap().front() {
             let _ = tx.send(event);
         }
     }
 
     fn finish(&self, event: Event) {
-        if let Some(tx) = self.current.lock().unwrap().take() {
+        if let Some(tx) = self.current.lock().unwrap().pop_front() {
             let _ = tx.send(event);
         }
     }
@@ -153,8 +155,11 @@ impl Shared {
 
     fn ended(&self) {
         self.alive.store(false, Ordering::Relaxed);
-        let event = if self.killed.load(Ordering::Relaxed) { Event::Exited(None) } else { Event::Failed("Shell ended".into()) };
-        self.finish(event);
+        let killed = self.killed.load(Ordering::Relaxed);
+        let waiting: Vec<_> = self.current.lock().unwrap().drain(..).collect();
+        for tx in waiting {
+            let _ = tx.send(if killed { Event::Exited(None) } else { Event::Failed("Shell ended".into()) });
+        }
     }
 }
 
@@ -162,6 +167,8 @@ struct RunShell {
     child: Child,
     stdin: ChildStdin,
     shared: Arc<Shared>,
+    /// Whether this shell holds a sudo password; it lives only as long as the shell does.
+    has_sudo: bool,
     _keep: Box<dyn Send>,
 }
 
@@ -170,7 +177,7 @@ impl RunShell {
         command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         let mut child = command.spawn().map_err(|e| e.to_string())?;
         let shared = Arc::new(Shared {
-            current: Mutex::new(None),
+            current: Mutex::default(),
             marker: format!("__MITM_END_{}__", uuid::Uuid::new_v4().simple()),
             alive: AtomicBool::new(true),
             killed: AtomicBool::new(false),
@@ -179,7 +186,7 @@ impl RunShell {
         pump(child.stdout.take().expect("stdout piped"), &shared, ctx, true);
         pump(child.stderr.take().expect("stderr piped"), &shared, ctx, false);
         stdin.write_all(b"exec 2>&1\nexport PAGER=cat SYSTEMD_PAGER=cat GIT_PAGER=cat\n").map_err(|e| e.to_string())?;
-        Ok(Self { child, stdin, shared, _keep: Box::new(keep) })
+        Ok(Self { child, stdin, shared, has_sudo: false, _keep: Box::new(keep) })
     }
 
     fn alive(&self) -> bool {
@@ -189,12 +196,12 @@ impl RunShell {
     /// The block travels as one base64 line evaluated with stdin closed, so a command that reads stdin cannot swallow
     /// what follows, and definitions made by the block stay in the shell.
     fn submit(&mut self, block: &str, events: mpsc::Sender<Event>) -> Result<(), String> {
-        *self.shared.current.lock().unwrap() = Some(events);
+        self.shared.current.lock().unwrap().push_back(events);
         let script = base64::engine::general_purpose::STANDARD.encode(block);
         let line = format!("eval \"$(printf %s {script} | base64 -d)\" </dev/null; printf '{}%s\\n' $?\n", self.shared.marker);
         let sent = self.stdin.write_all(line.as_bytes()).and_then(|()| self.stdin.flush());
         sent.map_err(|e| {
-            self.shared.current.lock().unwrap().take();
+            self.shared.current.lock().unwrap().pop_back();
             format!("Shell is gone: {e}")
         })
     }
@@ -206,8 +213,7 @@ impl Drop for RunShell {
         let _ = self.child.kill();
         let _ = self.child.wait();
         // A grandchild can keep the output pipe open after the shell is gone, so the run is ended here.
-        self.shared.alive.store(false, Ordering::Relaxed);
-        self.shared.finish(Event::Exited(None));
+        self.shared.ended();
     }
 }
 
@@ -304,10 +310,34 @@ fn tail(text: &str, lines: usize) -> (&str, usize) {
 
 struct AgentJob {
     serial: u64,
+    command: String,
+    timeout: Duration,
     reply: oneshot::Sender<Result<RunOutput, ExecError>>,
     deadline: Instant,
     timed_out: bool,
+    /// Set while the user is asked for the sudo password the command needs.
+    asked_at: Option<Instant>,
 }
+
+#[derive(Default)]
+struct SudoPrompt {
+    password: String,
+    reveal: bool,
+    focused: bool,
+}
+
+const SUDO_PROMPT_WAIT: Duration = Duration::from_secs(120);
+
+/// Makes `sudo` in the remote shell read the password from a shell variable, so it never appears in a command line,
+/// the history or the output. A leading `-n` is dropped because it would forbid reading it.
+fn sudo_setup(password: &str) -> String {
+    let quoted = password.replace('\'', "'\\''");
+    format!(
+        "__mitm_sudo_pw='{quoted}'\nsudo() {{ if [ \"$1\" = -n ]; then shift; fi; printf '%s\\n' \"$__mitm_sudo_pw\" | command sudo -S -p '' \"$@\"; }}"
+    )
+}
+
+const SUDO_FORGET: &str = "unset -f sudo; unset __mitm_sudo_pw";
 
 #[derive(Default)]
 pub struct RunPanel {
@@ -316,6 +346,7 @@ pub struct RunPanel {
     runs: Vec<Run>,
     shell: Option<RunShell>,
     agent_job: Option<AgentJob>,
+    sudo_prompt: Option<SudoPrompt>,
     next_serial: u64,
     error: Option<String>,
 }
@@ -379,6 +410,11 @@ impl RunPanel {
     }
 
     fn begin(&mut self, ctx: &egui::Context, server: &Server, block: String, by_agent: bool) -> Result<u64, String> {
+        self.begin_with(ctx, server, block, None, by_agent)
+    }
+
+    /// `payload` is what the shell runs when it differs from the `block` shown in the history.
+    fn begin_with(&mut self, ctx: &egui::Context, server: &Server, block: String, payload: Option<String>, by_agent: bool) -> Result<u64, String> {
         if !self.shell.as_ref().is_some_and(RunShell::alive) {
             let (command, launch) = command_for(server)?;
             self.shell = Some(RunShell::spawn(command, launch, ctx)?);
@@ -386,7 +422,7 @@ impl RunPanel {
         let (mut run, events) = Run::new(self.next_serial, block.clone());
         run.by_agent = by_agent;
         self.next_serial += 1;
-        self.shell.as_mut().expect("shell started").submit(&block, events)?;
+        self.shell.as_mut().expect("shell started").submit(payload.as_deref().unwrap_or(&block), events)?;
         let serial = run.serial;
         self.runs.insert(0, run);
         self.runs.truncate(HISTORY);
@@ -401,18 +437,121 @@ impl RunPanel {
                 run.finish(server, auto_copy && !run.by_agent, ctx);
             }
         }
-        let Some(job) = &mut self.agent_job else { return };
+        let Some(mut job) = self.agent_job.take() else { return };
+        if let Some(asked) = job.asked_at {
+            if self.sudo_prompt.is_some() && asked.elapsed() < SUDO_PROMPT_WAIT {
+                ctx.request_repaint_after(Duration::from_millis(500));
+                self.agent_job = Some(job);
+            } else {
+                self.sudo_prompt = None;
+                let _ = job.reply.send(Err(ExecError::SudoNeedsPassword));
+            }
+            return;
+        }
         let outcome = self.runs.iter().find(|r| r.serial == job.serial).and_then(|run| agent_result(run, job.timed_out));
         match outcome {
+            Some(Err(ExecError::SudoNeedsPassword)) if !self.has_sudo() => {
+                job.asked_at = Some(Instant::now());
+                self.sudo_prompt = Some(SudoPrompt::default());
+                self.agent_job = Some(job);
+            }
             Some(result) => {
-                let job = self.agent_job.take().expect("job present");
+                if result == Err(ExecError::SudoNeedsPassword) {
+                    self.forget_sudo();
+                }
                 let _ = job.reply.send(result);
             }
             None if !job.timed_out && Instant::now() >= job.deadline => {
                 job.timed_out = true;
                 self.shell = None;
+                self.agent_job = Some(job);
             }
-            None => ctx.request_repaint_after(Duration::from_millis(100)),
+            None => {
+                ctx.request_repaint_after(Duration::from_millis(100));
+                self.agent_job = Some(job);
+            }
+        }
+    }
+
+    pub fn has_sudo(&self) -> bool {
+        self.shell.as_ref().is_some_and(|s| s.has_sudo && s.alive())
+    }
+
+    /// Takes the sudo password out of the remote shell; a busy shell is dropped instead, which does the same.
+    pub fn forget_sudo(&mut self) {
+        if !self.has_sudo() {
+            return;
+        }
+        if self.runs.iter().any(Run::running) {
+            self.shell = None;
+        } else if let Some(shell) = &mut self.shell {
+            let (events, _unused) = mpsc::channel();
+            let _ = shell.submit(SUDO_FORGET, events);
+            shell.has_sudo = false;
+        }
+    }
+
+    pub fn asking_for_sudo(&self) -> bool {
+        self.sudo_prompt.is_some()
+    }
+
+    /// Runs the waiting agent command again with the password in place.
+    fn supply_sudo(&mut self, ctx: &egui::Context, server: &Server, mut password: String) {
+        let Some(mut job) = self.agent_job.take() else { return };
+        let payload = format!("{}\n{}", sudo_setup(&password), job.command);
+        password.zeroize();
+        match self.begin_with(ctx, server, job.command.clone(), Some(payload), true) {
+            Ok(serial) => {
+                if let Some(shell) = &mut self.shell {
+                    shell.has_sudo = true;
+                }
+                job.serial = serial;
+                job.asked_at = None;
+                job.timed_out = false;
+                job.deadline = Instant::now() + job.timeout;
+                self.agent_job = Some(job);
+            }
+            Err(e) => {
+                let _ = job.reply.send(Err(ExecError::Disconnected(e)));
+            }
+        }
+    }
+
+    fn cancel_sudo(&mut self) {
+        self.sudo_prompt = None;
+        if let Some(job) = self.agent_job.take() {
+            let _ = job.reply.send(Err(ExecError::SudoNeedsPassword));
+        }
+    }
+
+    pub fn sudo_window(&mut self, ctx: &egui::Context, server: &Server, id: u64) {
+        let Some(prompt) = &mut self.sudo_prompt else { return };
+        let command = self.agent_job.as_ref().map(|j| j.command.clone()).unwrap_or_default();
+        let (mut submit, mut cancel) = (false, false);
+        egui::Window::new(format!("sudo password for {}", server.name)).id(egui::Id::new(("sudo_prompt", id))).order(egui::Order::Foreground).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.set_max_width(480.0);
+            ui.add(egui::Label::new(egui::RichText::new(command).monospace()).wrap());
+            ui.horizontal(|ui| {
+                let edit = ui.add(egui::TextEdit::singleline(&mut prompt.password).password(!prompt.reveal).hint_text("sudo password"));
+                if !std::mem::replace(&mut prompt.focused, true) {
+                    edit.request_focus();
+                }
+                if ui.small_button(if prompt.reveal { "Hide" } else { "Show" }).clicked() {
+                    prompt.reveal = !prompt.reveal;
+                }
+                submit = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            });
+            ui.horizontal(|ui| {
+                submit |= ui.add_enabled(!prompt.password.is_empty(), egui::Button::new("Continue")).clicked();
+                cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+            });
+        });
+        if cancel {
+            self.cancel_sudo();
+        } else if submit {
+            let password = std::mem::take(&mut prompt.password);
+            self.sudo_prompt = None;
+            self.supply_sudo(ctx, server, password);
         }
     }
 
@@ -422,7 +561,9 @@ impl RunPanel {
             return;
         }
         match self.begin(ctx, server, command.to_string(), true) {
-            Ok(serial) => self.agent_job = Some(AgentJob { serial, reply, deadline: Instant::now() + timeout, timed_out: false }),
+            Ok(serial) => {
+                self.agent_job = Some(AgentJob { serial, command: command.to_string(), timeout, reply, deadline: Instant::now() + timeout, timed_out: false, asked_at: None })
+            }
             Err(e) => {
                 let _ = reply.send(Err(ExecError::Disconnected(e)));
             }
@@ -447,7 +588,7 @@ fn agent_result(run: &Run, timed_out: bool) -> Option<Result<RunOutput, ExecErro
 }
 
 fn asks_for_sudo_password(output: &str) -> bool {
-    output.contains("sudo: a password is required") || output.contains("sudo: a terminal is required")
+    ["sudo: a password is required", "sudo: a terminal is required", "incorrect password attempt", "Sorry, try again"].iter().any(|m| output.contains(m))
 }
 
 fn strip_ansi(text: &str) -> String {
@@ -649,11 +790,77 @@ mod tests {
         assert_eq!(result, Err(ExecError::TimedOut));
     }
 
+    fn fake_sudo_shell() -> (RunShell, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("mitm-fake-sudo-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("sudo");
+        let body = "#!/bin/sh\nif [ \"$1\" = -S ]; then\n  read pw\n  shift 3\n  [ \"$pw\" = hunter2 ] || { echo 'Sorry, try again.' >&2; echo 'sudo: 1 incorrect password attempt' >&2; exit 1; }\n  exec \"$@\"\nfi\necho 'sudo: a password is required' >&2\nexit 1\n";
+        std::fs::write(&script, body).unwrap();
+        std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        let mut command = Command::new("bash");
+        command.env("PATH", format!("{}:{}", dir.display(), std::env::var("PATH").unwrap_or_default()));
+        (RunShell::spawn(command, (), &egui::Context::default()).unwrap(), dir)
+    }
+
+    /// Runs an agent command, typing `password` into the sudo prompt when it appears.
+    fn agent_run_typing(panel: &mut RunPanel, ctx: &egui::Context, command: &str, password: Option<&str>) -> Result<RunOutput, ExecError> {
+        let (reply, mut answer) = oneshot::channel();
+        panel.start_agent(ctx, &Server::default(), command, Duration::from_secs(20), reply);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        loop {
+            panel.tick("web", false, ctx);
+            if panel.asking_for_sudo() {
+                match password {
+                    Some(password) => {
+                        panel.sudo_prompt = None;
+                        panel.supply_sudo(ctx, &Server::default(), password.to_string());
+                    }
+                    None => panel.cancel_sudo(),
+                }
+            }
+            if let Ok(result) = answer.try_recv() {
+                return result;
+            }
+            assert!(Instant::now() < deadline, "agent run never answered");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
     #[test]
-    fn a_sudo_password_prompt_is_reported_instead_of_returned() {
-        let (mut panel, ctx) = agent_panel();
-        let result = agent_run(&mut panel, &ctx, "echo 'sudo: a password is required' >&2; (exit 1)", Duration::from_secs(20));
-        assert_eq!(result, Err(ExecError::SudoNeedsPassword));
+    fn a_command_that_needs_sudo_waits_for_the_password_then_runs_and_the_password_stays_out_of_sight() {
+        let (shell, dir) = fake_sudo_shell();
+        let (mut panel, ctx) = (RunPanel { shell: Some(shell), ..RunPanel::default() }, egui::Context::default());
+        let out = agent_run_typing(&mut panel, &ctx, "sudo -n echo rooted", Some("hunter2")).unwrap();
+        assert_eq!(out.text, "rooted\n");
+        assert!(panel.has_sudo());
+        let shown: String = panel.runs.iter().map(|r| format!("{}{}", r.block, r.output)).collect();
+        assert!(!shown.contains("hunter2"));
+        let again = agent_run_typing(&mut panel, &ctx, "sudo echo again", None).unwrap();
+        assert_eq!(again.text, "again\n");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn cancelling_the_prompt_or_a_wrong_password_reports_sudo_needs_password() {
+        let (shell, dir) = fake_sudo_shell();
+        let (mut panel, ctx) = (RunPanel { shell: Some(shell), ..RunPanel::default() }, egui::Context::default());
+        assert_eq!(agent_run_typing(&mut panel, &ctx, "sudo ls", None), Err(ExecError::SudoNeedsPassword));
+        assert!(panel.sudo_prompt.is_none() && !panel.has_sudo());
+        assert_eq!(agent_run_typing(&mut panel, &ctx, "sudo ls", Some("wrong")), Err(ExecError::SudoNeedsPassword));
+        assert!(!panel.has_sudo());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn forgetting_the_password_removes_the_function_from_the_shell() {
+        let (shell, dir) = fake_sudo_shell();
+        let (mut panel, ctx) = (RunPanel { shell: Some(shell), ..RunPanel::default() }, egui::Context::default());
+        agent_run_typing(&mut panel, &ctx, "sudo true", Some("hunter2")).unwrap();
+        panel.forget_sudo();
+        assert!(!panel.has_sudo());
+        let out = agent_run_typing(&mut panel, &ctx, "echo \"[${__mitm_sudo_pw-unset}] $(type -t sudo)\"", None).unwrap();
+        assert_eq!(out.text, "[unset] file\n");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
