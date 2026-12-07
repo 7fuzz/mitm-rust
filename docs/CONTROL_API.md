@@ -30,6 +30,18 @@ A line that isn't valid JSON gets `{"id": null, "error": "..."}` and the connect
 
 `id` is always the container id the browser sends as the proxy username; flows are stored and shown under the container's registered name.
 
+### Agent methods
+
+Let an agent run commands in an SSH tab the user opened and enabled in the app. Grants live in memory only and are changed only in the app, never through this socket. Every call carries the tab's passphrase, which the user gave the agent; the journal records the agent name, never the passphrase.
+
+| Method | Params | Result |
+| --- | --- | --- |
+| `agent_tabs` | | `[{ tab, server, connected, enabled }]`. `enabled` is true only for tabs the user granted. |
+| `agent_run` | `{ tab, passphrase, command, timeout_ms? }` | `{ agent, mode, output, exit, truncated }`. One command on a single line; timeout defaults to 30 s, at most 120 s; output is capped at 256 KiB. |
+| `agent_history` | `{ tab, passphrase, limit? }` | The tab's journal entries, oldest first (default 50, at most 200). |
+
+The tab's mode decides what runs: read-only (a fixed list of read commands), ask (the user approves each command in the app, 120 s to answer) or full. Errors are `"<code>: <text>"` with one of `not_granted`, `wrong_passphrase`, `locked` (five wrong passphrases revoke the grant), `blocked`, `rejected_by_user`, `busy`, `timeout`, `disconnected`, `sudo_needs_password`, `bad_request`. The `mitm-mcp` crate exposes these as the MCP tools `ssh_tabs`, `ssh_run` and `ssh_history`.
+
 ## Events
 
 Pushed to connections that sent `subscribe`: `{"event": "ca_rotated", "data": {...}}`.

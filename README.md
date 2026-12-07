@@ -96,6 +96,7 @@ crates/
 │   ├── ca/             # Root CA and per-host certificates (rcgen)
 │   ├── db/             # SQLite (WAL) storage and migrations
 │   ├── http/           # Request bodies, cURL parsing, pre/post request steps
+│   ├── agent_control/  # Per-tab agent grants, modes, read-only checker, journal; control-socket agent methods
 │   ├── repeater/  collections/  workspace/  fuzzer/  ws/  webhook/
 │   └── utils/          # Encoding, hashing, JSON and CVSS helpers
 ├── mitm-desktop/       # eframe app
@@ -106,6 +107,7 @@ crates/
 │   ├── features/       # One module per tab: state, view, prefs (Utilities ▸ tools in utilities/)
 │   ├── widgets/        # Shared widgets (code view, diff, message pane, splits, …)
 │   └── util/           # File dialogs, copy-as formats
+├── mitm-mcp/           # stdio MCP server: ssh_tabs, ssh_run, ssh_history over the control socket
 └── mitm-terminal/      # PTY session, VT emulator and egui terminal renderer (used by the SSH tab)
 ```
 
