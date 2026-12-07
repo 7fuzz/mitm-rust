@@ -1,6 +1,7 @@
 //! The SSH panel: saved servers on the left, one terminal per open session on the right. Sessions belong to
 //! `SshState`, not the dock, so switching dock tabs keeps them running.
 mod form;
+mod host;
 pub mod keyfile;
 pub mod launch;
 mod prefs;
@@ -9,6 +10,10 @@ mod sidebar;
 pub mod store;
 
 use egui::{Align, Layout, RichText};
+use std::sync::Arc;
+
+use mitm_core::agent_control::host::{ExecError, TabInfo};
+use mitm_core::agent_control::{Grants, Journal};
 use mitm_core::credentials;
 use mitm_core::db::Db;
 use mitm_terminal::Session;
@@ -39,8 +44,16 @@ struct PassphrasePrompt {
     focused: bool,
 }
 
+/// What the agent side of the app shares with the control socket; absent until the app attaches its core.
+struct AgentLink {
+    grants: Arc<Grants>,
+    journal: Arc<Journal>,
+    inbox: host::Inbox,
+}
+
 #[derive(Default)]
 pub struct SshState {
+    agent: Option<AgentLink>,
     pub servers: Vec<Server>,
     loaded: bool,
     sessions: Vec<OpenSession>,
@@ -55,6 +68,10 @@ pub struct SshState {
     unlocked: bool,
     pending_connect: Option<String>,
     pub prefs: SshPrefs,
+}
+
+fn tab_id(session: u64, server: &str) -> String {
+    format!("ssh:{server}#{session}")
 }
 
 /// Unlocking here changes what the Credentials tab should show, so `on_unlock` lets the caller refresh it.
@@ -74,7 +91,44 @@ pub fn show(ui: &mut egui::Ui, state: &mut SshState, db: &Db, on_unlock: impl Fn
     }
 }
 
+/// Runs every frame, shown or not, so the agent's commands finish and its requests are answered.
+pub fn poll(state: &mut SshState, ctx: &egui::Context) {
+    state.tick(ctx);
+}
+
 impl SshState {
+    pub fn attach_agent(&mut self, core: &mitm_core::MitmCore, ctx: &egui::Context) {
+        let (host, inbox) = host::link(ctx);
+        core.set_agent_host(host);
+        self.agent = Some(AgentLink { grants: core.state.agent_grants.clone(), journal: core.state.agent_journal.clone(), inbox });
+    }
+
+    fn tick(&mut self, ctx: &egui::Context) {
+        let auto_copy = self.prefs.copy_run_output;
+        for open in &mut self.sessions {
+            open.runs.tick(&open.server.name, auto_copy, ctx);
+        }
+        let Some(agent) = &mut self.agent else { return };
+        let tabs = self.sessions.iter().map(|s| TabInfo { tab: tab_id(s.id, &s.server.name), server: s.server.name.clone(), connected: !s.session.is_exited() }).collect();
+        agent.inbox.publish(tabs);
+        while let Some(request) = agent.inbox.next() {
+            match request {
+                host::Request::Run { tab, command, timeout, reply } => {
+                    match self.sessions.iter_mut().find(|s| tab_id(s.id, &s.server.name) == tab) {
+                        Some(open) if open.session.is_exited() => {
+                            let _ = reply.send(Err(ExecError::Disconnected("The session ended".into())));
+                        }
+                        Some(open) => open.runs.start_agent(ctx, &open.server, &command, timeout, reply),
+                        None => {
+                            let _ = reply.send(Err(ExecError::NoSuchTab));
+                        }
+                    }
+                }
+                host::Request::Confirm { reply, .. } => drop(reply),
+            }
+        }
+    }
+
     fn locked(db: &Db) -> bool {
         credentials::is_locked(db)
     }
@@ -145,6 +199,9 @@ impl SshState {
     }
 
     fn close(&mut self, id: u64) {
+        if let (Some(agent), Some(open)) = (&self.agent, self.sessions.iter().find(|s| s.id == id)) {
+            agent.grants.revoke(&tab_id(id, &open.server.name));
+        }
         self.sessions.retain(|s| s.id != id);
         if self.active == Some(id) {
             self.active = self.sessions.last().map(|s| s.id);
@@ -191,7 +248,6 @@ impl SshState {
             self.active = Some(id);
         }
         let active = self.active;
-        let auto_copy = self.prefs.copy_run_output;
         if let Some(open) = self.sessions.iter_mut().find(|s| Some(s.id) == active) {
             if toggle_runs {
                 open.runs.open = !open.runs.open;
@@ -210,7 +266,7 @@ impl SshState {
                 });
             }
             if open.runs.open {
-                egui::Panel::bottom("ssh_run").resizable(true).default_size(280.0).show(ui, |ui| open.runs.show(ui, &open.server, auto_copy));
+                egui::Panel::bottom("ssh_run").resizable(true).default_size(280.0).show(ui, |ui| open.runs.show(ui, &open.server));
             }
             let theme = self.prefs.theme(ui.visuals().dark_mode);
             let font = egui::FontId::monospace(self.prefs.font_size);

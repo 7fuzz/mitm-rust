@@ -95,6 +95,7 @@ impl MitmApp {
             crate::features::rewrite::poll(&mut self.state.rewrite, &cx, now);
             crate::features::intercept::poll(&mut self.state.intercept, &cx);
             crate::features::fuzzer::poll(&mut self.state.fuzzer, &cx);
+            crate::features::ssh::poll(&mut self.state.ssh, cx.ctx);
         }
         crate::features::utilities::hashing::poll(&mut self.state.hashing);
     }

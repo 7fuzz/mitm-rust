@@ -59,6 +59,7 @@ impl MitmApp {
             dock::open_tab(&mut dock, Tab::Ssh);
             state.ssh.connect_to(server);
         }
+        state.ssh.attach_agent(&core, ctx);
         Self {
             dock,
             state,
