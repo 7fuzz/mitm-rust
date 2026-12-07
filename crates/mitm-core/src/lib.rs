@@ -1,3 +1,4 @@
+pub mod agent_control;
 pub mod ca;
 pub mod collections;
 #[cfg(unix)]

@@ -1,0 +1,337 @@
+//! Lets an agent run commands in an SSH tab only while the user has granted that tab.
+//!
+//! Grants live in memory only, so every new session starts denied. Enabling a tab requires an
+//! agent name and a separate secret passphrase the user then hands to the agent. The agent proves
+//! itself with the passphrase on every call; the journal records the name, never the passphrase.
+//! The mode is chosen per tab: read-only (the default on first grant), ask before each command,
+//! or full.
+
+pub mod readonly;
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use serde::{Deserialize, Serialize};
+use zeroize::Zeroizing;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Mode {
+    ReadOnly,
+    Ask,
+    Full,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Verdict {
+    Run,
+    /// The app must show the command and wait for the user; the agent cannot answer it.
+    Approve,
+    Deny(String),
+}
+
+fn same(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
+}
+
+const MIN_PASSPHRASE: usize = 8;
+const MAX_NAME: usize = 40;
+const MAX_WRONG_PASSPHRASES: u8 = 5;
+
+struct Grant {
+    mode: Mode,
+    until: Option<Instant>,
+    agent: String,
+    passphrase: Zeroizing<String>,
+    wrong: u8,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AuthError {
+    NotGranted,
+    WrongPassphrase,
+    /// Too many wrong passphrases; the grant was revoked.
+    Locked,
+}
+
+impl AuthError {
+    pub fn message(&self) -> &'static str {
+        match self {
+            AuthError::NotGranted => "This tab is not allowed to be controlled",
+            AuthError::WrongPassphrase => "Wrong passphrase",
+            AuthError::Locked => "Too many wrong passphrases; control of this tab was revoked",
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Grants {
+    tabs: Mutex<HashMap<String, Grant>>,
+}
+
+impl Grants {
+    /// A first grant is read-only; granting an already granted tab keeps its mode but takes the new name and passphrase.
+    pub fn allow(&self, tab: &str, agent: &str, passphrase: &str, ttl: Option<Duration>) -> Result<(), String> {
+        let agent = agent.trim();
+        let passphrase = passphrase.trim();
+        if agent.is_empty() || agent.chars().count() > MAX_NAME || agent.chars().any(char::is_control) {
+            return Err(format!("The agent name must be 1 to {MAX_NAME} characters without control characters"));
+        }
+        if passphrase.chars().count() < MIN_PASSPHRASE {
+            return Err(format!("The passphrase needs at least {MIN_PASSPHRASE} characters"));
+        }
+        if passphrase.eq_ignore_ascii_case(agent) {
+            return Err("The passphrase must differ from the agent name".into());
+        }
+        let until = ttl.map(|ttl| Instant::now() + ttl);
+        let mut tabs = self.tabs.lock().unwrap();
+        let mode = tabs.get(tab).map_or(Mode::ReadOnly, |grant| grant.mode);
+        tabs.insert(tab.to_string(), Grant { mode, until, agent: agent.to_string(), passphrase: Zeroizing::new(passphrase.to_string()), wrong: 0 });
+        Ok(())
+    }
+
+    /// Checks the agent's passphrase and returns the agent name the user gave this tab.
+    pub fn authenticate(&self, tab: &str, passphrase: &str) -> Result<String, AuthError> {
+        let mut tabs = self.tabs.lock().unwrap();
+        let Some(grant) = tabs.get_mut(tab) else { return Err(AuthError::NotGranted) };
+        if grant.until.is_some_and(|until| Instant::now() >= until) {
+            tabs.remove(tab);
+            return Err(AuthError::NotGranted);
+        }
+        if same(grant.passphrase.as_bytes(), passphrase.trim().as_bytes()) {
+            grant.wrong = 0;
+            return Ok(grant.agent.clone());
+        }
+        grant.wrong += 1;
+        if grant.wrong >= MAX_WRONG_PASSPHRASES {
+            tabs.remove(tab);
+            return Err(AuthError::Locked);
+        }
+        Err(AuthError::WrongPassphrase)
+    }
+
+    pub fn set_mode(&self, tab: &str, mode: Mode) -> Result<(), String> {
+        match self.tabs.lock().unwrap().get_mut(tab) {
+            Some(grant) => {
+                grant.mode = mode;
+                Ok(())
+            }
+            None => Err("This tab is not allowed to be controlled".into()),
+        }
+    }
+
+    pub fn revoke(&self, tab: &str) {
+        self.tabs.lock().unwrap().remove(tab);
+    }
+
+    pub fn mode(&self, tab: &str) -> Option<Mode> {
+        let mut tabs = self.tabs.lock().unwrap();
+        if tabs.get(tab).is_some_and(|grant| grant.until.is_some_and(|until| Instant::now() >= until)) {
+            tabs.remove(tab);
+        }
+        tabs.get(tab).map(|grant| grant.mode)
+    }
+
+    pub fn evaluate(&self, tab: &str, command: &str) -> Verdict {
+        let command = command.trim();
+        if command.is_empty() {
+            return Verdict::Deny("Empty command".into());
+        }
+        match self.mode(tab) {
+            None => Verdict::Deny("This tab is not allowed to be controlled".into()),
+            Some(Mode::ReadOnly) => match readonly::check(command) {
+                Ok(()) => Verdict::Run,
+                Err(reason) => Verdict::Deny(reason),
+            },
+            Some(Mode::Ask) => Verdict::Approve,
+            Some(Mode::Full) => Verdict::Run,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    Ran,
+    ApprovedByUser,
+    RejectedByUser,
+    BlockedByMode,
+    NotGranted,
+    TimedOut,
+    BadPassphrase,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct JournalEntry {
+    pub at_ms: i64,
+    pub tab: String,
+    pub agent: String,
+    pub mode: Option<Mode>,
+    pub command: String,
+    pub outcome: Outcome,
+    pub detail: String,
+    pub output_bytes: usize,
+}
+
+const JOURNAL_LIMIT: usize = 2000;
+
+#[derive(Default)]
+pub struct Journal {
+    entries: Mutex<Vec<JournalEntry>>,
+}
+
+impl Journal {
+    pub fn record(&self, entry: JournalEntry) {
+        let mut entries = self.entries.lock().unwrap();
+        entries.push(entry);
+        if entries.len() > JOURNAL_LIMIT {
+            let excess = entries.len() - JOURNAL_LIMIT;
+            entries.drain(..excess);
+        }
+    }
+
+    pub fn recent(&self, tab: Option<&str>, limit: usize) -> Vec<JournalEntry> {
+        let entries = self.entries.lock().unwrap();
+        let mut matching: Vec<JournalEntry> = entries.iter().rev().filter(|e| tab.is_none_or(|t| e.tab == t)).take(limit).cloned().collect();
+        matching.reverse();
+        matching
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const PHRASE: &str = "orchid-falcon-7";
+    const NAME: &str = "claude-code";
+
+    fn granted(tab: &str) -> Grants {
+        let grants = Grants::default();
+        grants.allow(tab, NAME, PHRASE, None).unwrap();
+        grants
+    }
+
+    #[test]
+    fn a_tab_that_was_never_granted_is_denied() {
+        let grants = Grants::default();
+        assert!(matches!(grants.evaluate("t1", "ls"), Verdict::Deny(_)));
+        assert_eq!(grants.authenticate("t1", PHRASE), Err(AuthError::NotGranted));
+    }
+
+    #[test]
+    fn enabling_needs_a_passphrase_of_reasonable_length() {
+        let grants = Grants::default();
+        assert!(grants.allow("t1", NAME, "", None).is_err());
+        assert!(grants.allow("t1", NAME, "   short ", None).is_err());
+        assert_eq!(grants.mode("t1"), None);
+    }
+
+    #[test]
+    fn enabling_needs_a_clean_name_that_differs_from_the_passphrase() {
+        let grants = Grants::default();
+        assert!(grants.allow("t1", "  ", PHRASE, None).is_err());
+        assert!(grants.allow("t1", &"x".repeat(41), PHRASE, None).is_err());
+        assert!(grants.allow("t1", "bad\nname", PHRASE, None).is_err());
+        assert!(grants.allow("t1", PHRASE, PHRASE, None).is_err());
+        assert_eq!(grants.mode("t1"), None);
+    }
+
+    #[test]
+    fn the_right_passphrase_returns_the_agent_name_not_the_passphrase() {
+        let grants = granted("t1");
+        assert_eq!(grants.authenticate("t1", PHRASE), Ok(NAME.to_string()));
+        assert_eq!(grants.authenticate("t1", &format!("  {PHRASE}  ")), Ok(NAME.to_string()));
+        assert_eq!(grants.authenticate("t1", NAME), Err(AuthError::WrongPassphrase));
+    }
+
+    #[test]
+    fn wrong_passphrases_are_refused_then_lock_the_tab() {
+        let grants = granted("t1");
+        for _ in 0..4 {
+            assert_eq!(grants.authenticate("t1", "guess-guess"), Err(AuthError::WrongPassphrase));
+        }
+        assert_eq!(grants.authenticate("t1", "guess-guess"), Err(AuthError::Locked));
+        assert_eq!(grants.mode("t1"), None);
+        assert_eq!(grants.authenticate("t1", PHRASE), Err(AuthError::NotGranted));
+    }
+
+    #[test]
+    fn a_right_passphrase_resets_the_failure_count() {
+        let grants = granted("t1");
+        for _ in 0..4 {
+            let _ = grants.authenticate("t1", "guess-guess");
+        }
+        assert!(grants.authenticate("t1", PHRASE).is_ok());
+        for _ in 0..4 {
+            assert_eq!(grants.authenticate("t1", "guess-guess"), Err(AuthError::WrongPassphrase));
+        }
+        assert!(grants.authenticate("t1", PHRASE).is_ok());
+    }
+
+    #[test]
+    fn first_grant_is_read_only_and_blocks_writes() {
+        let grants = granted("t1");
+        assert_eq!(grants.mode("t1"), Some(Mode::ReadOnly));
+        assert_eq!(grants.evaluate("t1", "ls -la"), Verdict::Run);
+        assert!(matches!(grants.evaluate("t1", "rm -rf /tmp/x"), Verdict::Deny(_)));
+    }
+
+    #[test]
+    fn ask_mode_needs_the_user_and_full_runs_everything() {
+        let grants = granted("t1");
+        grants.set_mode("t1", Mode::Ask).unwrap();
+        assert_eq!(grants.evaluate("t1", "systemctl restart ssh"), Verdict::Approve);
+        grants.set_mode("t1", Mode::Full).unwrap();
+        assert_eq!(grants.evaluate("t1", "systemctl restart ssh"), Verdict::Run);
+    }
+
+    #[test]
+    fn granting_again_keeps_the_mode_but_replaces_name_and_passphrase() {
+        let grants = granted("t1");
+        grants.set_mode("t1", Mode::Ask).unwrap();
+        grants.allow("t1", "second-agent", "new-passphrase-1", None).unwrap();
+        assert_eq!(grants.mode("t1"), Some(Mode::Ask));
+        assert_eq!(grants.authenticate("t1", PHRASE), Err(AuthError::WrongPassphrase));
+        assert_eq!(grants.authenticate("t1", "new-passphrase-1"), Ok("second-agent".to_string()));
+    }
+
+    #[test]
+    fn revoke_and_expiry_return_the_tab_to_denied() {
+        let grants = granted("t1");
+        grants.revoke("t1");
+        assert_eq!(grants.mode("t1"), None);
+        grants.allow("t2", NAME, PHRASE, Some(Duration::from_millis(1))).unwrap();
+        std::thread::sleep(Duration::from_millis(5));
+        assert_eq!(grants.authenticate("t2", PHRASE), Err(AuthError::NotGranted));
+        assert!(grants.set_mode("t2", Mode::Full).is_err());
+    }
+
+    #[test]
+    fn grants_are_per_tab() {
+        let grants = granted("t1");
+        assert!(matches!(grants.evaluate("t2", "ls"), Verdict::Deny(_)));
+        assert_eq!(grants.authenticate("t2", PHRASE), Err(AuthError::NotGranted));
+    }
+
+    #[test]
+    fn journal_keeps_command_agent_and_outcome_newest_last() {
+        let journal = Journal::default();
+        for (n, tab) in ["a", "b", "a"].into_iter().enumerate() {
+            journal.record(JournalEntry {
+                at_ms: n as i64,
+                tab: tab.into(),
+                agent: "claude-code".into(),
+                mode: Some(Mode::Ask),
+                command: format!("cmd{n}"),
+                outcome: Outcome::ApprovedByUser,
+                detail: String::new(),
+                output_bytes: 0,
+            });
+        }
+        let a = journal.recent(Some("a"), 10);
+        assert_eq!(a.iter().map(|e| e.command.as_str()).collect::<Vec<_>>(), ["cmd0", "cmd2"]);
+        assert_eq!(a[0].agent, "claude-code");
+        assert_eq!(journal.recent(None, 1)[0].command, "cmd2");
+    }
+}
