@@ -103,6 +103,7 @@ pub fn show(ui: &mut egui::Ui, state: &mut SshState, db: &Db, on_unlock: impl Fn
 pub fn poll(state: &mut SshState, ctx: &egui::Context) {
     state.tick(ctx);
     state.confirm_window(ctx);
+    state.sudo_windows(ctx);
 }
 
 impl SshState {
@@ -141,6 +142,11 @@ impl SshState {
             }
         }
         agent.confirms.prune(&agent.grants);
+        for open in self.sessions.iter_mut().filter(|s| s.runs.has_sudo()) {
+            if agent.grants.mode(&tab_id(open.id, &open.server.name)).is_none() {
+                open.runs.forget_sudo();
+            }
+        }
     }
 
     fn confirm_window(&mut self, ctx: &egui::Context) {
@@ -370,6 +376,12 @@ impl SshState {
             prompt.error = Some("Wrong passphrase".into());
             prompt.passphrase.clear();
             prompt.focused = false;
+        }
+    }
+
+    fn sudo_windows(&mut self, ctx: &egui::Context) {
+        for open in self.sessions.iter_mut().filter(|s| s.runs.asking_for_sudo()) {
+            open.runs.sudo_window(ctx, &open.server, open.id);
         }
     }
 
