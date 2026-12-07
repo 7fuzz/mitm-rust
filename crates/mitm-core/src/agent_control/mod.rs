@@ -6,7 +6,11 @@
 //! The mode is chosen per tab: read-only (the default on first grant), ask before each command,
 //! or full.
 
+mod api;
+pub mod host;
 pub mod readonly;
+
+pub use api::{history as agent_history, run as agent_run, tabs as agent_tabs};
 
 use std::collections::HashMap;
 use std::sync::Mutex;
@@ -160,6 +164,7 @@ pub enum Outcome {
     NotGranted,
     TimedOut,
     BadPassphrase,
+    Failed,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

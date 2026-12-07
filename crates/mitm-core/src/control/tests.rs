@@ -170,3 +170,160 @@ async fn ca_info_and_pem_come_from_the_current_ca() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&data_home);
 }
+
+mod agent {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use super::*;
+    use crate::agent_control::host::{AgentHost, BoxFuture, ConfirmRequest, ExecError, RunOutput, TabInfo};
+    use crate::agent_control::{Mode, Outcome};
+
+    const PHRASE: &str = "orchid-falcon-7";
+
+    #[derive(Default)]
+    struct FakeHost {
+        approve: AtomicBool,
+    }
+
+    impl AgentHost for FakeHost {
+        fn tabs(&self) -> Vec<TabInfo> {
+            vec![
+                TabInfo { tab: "t1".into(), server: "web".into(), connected: true },
+                TabInfo { tab: "t2".into(), server: "db".into(), connected: true },
+            ]
+        }
+
+        fn run(&self, _tab: &str, command: &str, _timeout: Duration) -> BoxFuture<Result<RunOutput, ExecError>> {
+            let result = match command {
+                "uptime" => Ok(RunOutput { text: "up 3 days\n".into(), exit: Some(0), truncated: false }),
+                "sleep" => Err(ExecError::TimedOut),
+                _ => Ok(RunOutput { text: "x".repeat(300 << 10), exit: Some(1), truncated: false }),
+            };
+            Box::pin(async move { result })
+        }
+
+        fn confirm(&self, _request: ConfirmRequest) -> BoxFuture<bool> {
+            let answer = self.approve.load(Ordering::Relaxed);
+            Box::pin(async move { answer })
+        }
+    }
+
+    async fn setup() -> (MitmCore, Client, std::path::PathBuf, Arc<FakeHost>) {
+        let (core, client, dir) = core_with_server().await;
+        let host = Arc::new(FakeHost::default());
+        core.set_agent_host(host.clone());
+        core.state.agent_grants.allow("t1", "claude-code", PHRASE, None).unwrap();
+        (core, client, dir, host)
+    }
+
+    fn run_params(command: &str) -> Value {
+        json!({ "tab": "t1", "passphrase": PHRASE, "command": command })
+    }
+
+    fn error_of(reply: &Value) -> &str {
+        reply["error"].as_str().unwrap_or_else(|| panic!("expected an error, got {reply}"))
+    }
+
+    #[tokio::test]
+    async fn tabs_report_enabled_only_for_granted_ones() {
+        let (_core, mut client, dir, _host) = setup().await;
+        let reply = client.call("agent_tabs", Value::Null).await;
+        assert_eq!(
+            reply["result"],
+            json!([
+                { "tab": "t1", "server": "web", "connected": true, "enabled": true },
+                { "tab": "t2", "server": "db", "connected": true, "enabled": false },
+            ])
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn an_ungranted_tab_and_a_wrong_passphrase_are_refused_and_journaled() {
+        let (core, mut client, dir, _host) = setup().await;
+        let reply = client.call("agent_run", json!({ "tab": "t2", "passphrase": PHRASE, "command": "uptime" })).await;
+        assert!(error_of(&reply).starts_with("not_granted"));
+        let reply = client.call("agent_run", json!({ "tab": "t1", "passphrase": "guess-guess", "command": "uptime" })).await;
+        assert!(error_of(&reply).starts_with("wrong_passphrase"));
+        let outcomes: Vec<_> = core.state.agent_journal.recent(None, 10).into_iter().map(|e| e.outcome).collect();
+        assert_eq!(outcomes, [Outcome::NotGranted, Outcome::BadPassphrase]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn five_wrong_passphrases_lock_the_tab() {
+        let (core, mut client, dir, _host) = setup().await;
+        for _ in 0..4 {
+            let reply = client.call("agent_run", json!({ "tab": "t1", "passphrase": "guess-guess", "command": "uptime" })).await;
+            assert!(error_of(&reply).starts_with("wrong_passphrase"));
+        }
+        let reply = client.call("agent_run", json!({ "tab": "t1", "passphrase": "guess-guess", "command": "uptime" })).await;
+        assert!(error_of(&reply).starts_with("locked"));
+        assert_eq!(core.state.agent_grants.mode("t1"), None);
+        assert!(error_of(&client.call("agent_run", run_params("uptime")).await).starts_with("not_granted"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn read_only_runs_a_listing_and_blocks_a_write() {
+        let (core, mut client, dir, _host) = setup().await;
+        let ok = client.call("agent_run", run_params("uptime")).await;
+        assert_eq!(ok["result"], json!({ "agent": "claude-code", "mode": "read_only", "output": "up 3 days\n", "exit": 0, "truncated": false }));
+        let blocked = client.call("agent_run", run_params("rm -rf /tmp/x")).await;
+        assert!(error_of(&blocked).starts_with("blocked"));
+        let outcomes: Vec<_> = core.state.agent_journal.recent(Some("t1"), 10).into_iter().map(|e| e.outcome).collect();
+        assert_eq!(outcomes, [Outcome::Ran, Outcome::BlockedByMode]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ask_mode_runs_only_what_the_user_approves() {
+        let (core, mut client, dir, host) = setup().await;
+        core.state.agent_grants.set_mode("t1", Mode::Ask).unwrap();
+        let rejected = client.call("agent_run", run_params("uptime")).await;
+        assert!(error_of(&rejected).starts_with("rejected_by_user"));
+        host.approve.store(true, Ordering::Relaxed);
+        let approved = client.call("agent_run", run_params("uptime")).await;
+        assert_eq!(approved["result"]["output"], "up 3 days\n");
+        let outcomes: Vec<_> = core.state.agent_journal.recent(Some("t1"), 10).into_iter().map(|e| e.outcome).collect();
+        assert_eq!(outcomes, [Outcome::RejectedByUser, Outcome::ApprovedByUser]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn full_mode_runs_anything_and_output_past_the_cap_is_cut() {
+        let (core, mut client, dir, _host) = setup().await;
+        core.state.agent_grants.set_mode("t1", Mode::Full).unwrap();
+        let reply = client.call("agent_run", run_params("make")).await;
+        assert_eq!(reply["result"]["output"].as_str().unwrap().len(), 256 << 10);
+        assert_eq!(reply["result"]["truncated"], true);
+        assert_eq!(reply["result"]["exit"], 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn multi_line_commands_and_timeouts_are_reported() {
+        let (core, mut client, dir, _host) = setup().await;
+        core.state.agent_grants.set_mode("t1", Mode::Full).unwrap();
+        assert!(error_of(&client.call("agent_run", run_params("ls\nrm x")).await).starts_with("bad_request"));
+        assert!(error_of(&client.call("agent_run", run_params("sleep")).await).starts_with("timeout"));
+        assert_eq!(core.state.agent_journal.recent(Some("t1"), 10)[0].outcome, Outcome::TimedOut);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn history_needs_the_passphrase_and_lists_that_tab_only() {
+        let (core, mut client, dir, _host) = setup().await;
+        client.call("agent_run", run_params("uptime")).await;
+        client.call("agent_run", run_params("rm x")).await;
+        core.state.agent_grants.allow("t2", "other", "another-phrase", None).unwrap();
+        client.call("agent_run", json!({ "tab": "t2", "passphrase": "another-phrase", "command": "uptime" })).await;
+
+        let reply = client.call("agent_history", json!({ "tab": "t1", "passphrase": PHRASE })).await;
+        let commands: Vec<_> = reply["result"].as_array().unwrap().iter().map(|e| e["command"].as_str().unwrap()).collect();
+        assert_eq!(commands, ["uptime", "rm x"]);
+        assert!(!reply.to_string().contains(PHRASE));
+        assert!(error_of(&client.call("agent_history", json!({ "tab": "t1", "passphrase": "guess-guess" })).await).starts_with("wrong_passphrase"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
