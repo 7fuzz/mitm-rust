@@ -1,5 +1,6 @@
 //! The SSH panel: saved servers on the left, one terminal per open session on the right. Sessions belong to
 //! `SshState`, not the dock, so switching dock tabs keeps them running.
+mod agent;
 mod form;
 mod host;
 pub mod keyfile;
@@ -20,6 +21,7 @@ use mitm_terminal::Session;
 
 use crate::widgets::button::icon_button;
 use crate::ui::icons;
+use agent::{mode_label, AgentUi};
 use form::ServerForm;
 use launch::Launch;
 use run::RunPanel;
@@ -32,6 +34,7 @@ struct OpenSession {
     server: Server,
     session: Session,
     runs: RunPanel,
+    agent: AgentUi,
     _launch: Launch,
 }
 
@@ -180,7 +183,7 @@ impl SshState {
         self.next_id += 1;
         match spawn(ctx, server, id, self.prefs.scrollback) {
             Ok((session, launch)) => {
-                self.sessions.push(OpenSession { id, server: server.clone(), session, runs: RunPanel::default(), _launch: launch });
+                self.sessions.push(OpenSession { id, server: server.clone(), session, runs: RunPanel::default(), agent: AgentUi::default(), _launch: launch });
                 self.active = Some(id);
             }
             Err(e) => self.error = Some(e),
@@ -227,12 +230,25 @@ impl SshState {
             ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a server to open a terminal").weak()));
             return;
         }
-        let (mut select, mut close, mut reconnect, mut toggle_runs) = (None, None, None, false);
+        let (mut select, mut close, mut reconnect, mut toggle_runs, mut toggle_agent, mut revoke) = (None, None, None, false, false, None);
+        let grants = self.agent.as_ref().map(|a| a.grants.clone());
         ui.horizontal_wrapped(|ui| {
-            for open in &self.sessions {
+            for open in &mut self.sessions {
                 let label = if open.session.is_exited() { format!("{} (ended)", open.server.name) } else { open.server.name.clone() };
                 if ui.selectable_label(self.active == Some(open.id), label).clicked() {
                     select = Some(open.id);
+                }
+                let granted = grants.as_ref().and_then(|g| open.agent.granted(g, &tab_id(open.id, &open.server.name)));
+                if let Some((agent, mode)) = granted {
+                    let busy = open.runs.agent_running().map(|c| c.chars().take(40).collect::<String>());
+                    let dot = RichText::new(format!("● {agent}")).color(crate::ui::theme::Tone::Accent.color(ui.visuals()));
+                    ui.label(dot).on_hover_text(match busy {
+                        Some(command) => format!("{}: {command}", mode_label(mode)),
+                        None => mode_label(mode).to_string(),
+                    });
+                    if icon_button(ui, icons::LOCK, "Revoke agent access").clicked() {
+                        revoke = Some(open.id);
+                    }
                 }
                 if icon_button(ui, icons::X, "Close").clicked() {
                     close = Some(open.id);
@@ -241,6 +257,9 @@ impl SshState {
             }
             if let Some(active) = self.sessions.iter().find(|s| Some(s.id) == self.active) {
                 toggle_runs = ui.selectable_label(active.runs.open, "Run block").clicked();
+                if grants.is_some() {
+                    toggle_agent = icon_button(ui, icons::LOCK_OPEN, "Agent access").clicked();
+                }
             }
         });
         ui.separator();
@@ -251,6 +270,9 @@ impl SshState {
         if let Some(open) = self.sessions.iter_mut().find(|s| Some(s.id) == active) {
             if toggle_runs {
                 open.runs.open = !open.runs.open;
+            }
+            if toggle_agent {
+                open.agent.open = !open.agent.open;
             }
             if open.session.is_exited() {
                 egui::Panel::bottom("ssh_ended").show(ui, |ui| {
@@ -271,6 +293,11 @@ impl SshState {
             let theme = self.prefs.theme(ui.visuals().dark_mode);
             let font = egui::FontId::monospace(self.prefs.font_size);
             ui.push_id(open.id, |ui| mitm_terminal::show(ui, &mut open.session, &theme, &font));
+        }
+        if let (Some(id), Some(grants)) = (revoke, grants.as_ref()) {
+            if let Some(open) = self.sessions.iter_mut().find(|s| s.id == id) {
+                open.agent.revoke(grants, &tab_id(id, &open.server.name));
+            }
         }
         if let Some(id) = reconnect {
             self.reconnect(ui.ctx(), id);
@@ -325,8 +352,16 @@ impl SshState {
         }
     }
 
+    fn agent_windows(&mut self, ctx: &egui::Context) {
+        let Some(agent) = &self.agent else { return };
+        for open in self.sessions.iter_mut().filter(|s| s.agent.open) {
+            open.agent.show(ctx, open.id, &open.server.name, &agent.grants, &tab_id(open.id, &open.server.name));
+        }
+    }
+
     fn windows(&mut self, ctx: &egui::Context, db: &Db) {
         self.passphrase_window(ctx);
+        self.agent_windows(ctx);
         let Some(form) = &mut self.form else { return };
         let mut outcome = None;
         egui::Window::new("Server").collapsible(false).resizable(false).show(ctx, |ui| outcome = form.show(ui));
