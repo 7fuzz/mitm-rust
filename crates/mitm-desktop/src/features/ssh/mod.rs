@@ -214,7 +214,7 @@ impl SshState {
     fn open_session(&mut self, ctx: &egui::Context, server: &Server) {
         let id = self.next_id;
         self.next_id += 1;
-        match spawn(ctx, server, id, self.prefs.scrollback) {
+        match spawn(ctx, server, self.prefs.scrollback) {
             Ok((session, launch)) => {
                 self.sessions.push(OpenSession { id, server: server.clone(), session, runs: RunPanel::default(), exec: None, agent: AgentUi::default(), _launch: launch });
                 self.active = Some(id);
@@ -225,7 +225,7 @@ impl SshState {
 
     fn reconnect(&mut self, ctx: &egui::Context, id: u64) {
         let Some(index) = self.sessions.iter().position(|s| s.id == id) else { return };
-        match spawn(ctx, &self.sessions[index].server, id, self.prefs.scrollback) {
+        match spawn(ctx, &self.sessions[index].server, self.prefs.scrollback) {
             Ok((session, launch)) => {
                 self.sessions[index].session = session;
                 self.sessions[index]._launch = launch;
@@ -432,8 +432,15 @@ impl SshState {
     }
 }
 
-fn spawn(ctx: &egui::Context, server: &Server, id: u64, scrollback: usize) -> Result<(Session, Launch), String> {
-    let launch = launch::prepare(server, (id % u16::MAX as u64) as u16)?;
+/// Helper files are named by tag, and a reconnect prepares the new launch while the old one still holds its file, so
+/// each launch needs a tag of its own rather than one per session.
+fn next_launch_tag() -> u16 {
+    static TAG: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(20_000);
+    TAG.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+fn spawn(ctx: &egui::Context, server: &Server, scrollback: usize) -> Result<(Session, Launch), String> {
+    let launch = launch::prepare(server, next_launch_tag())?;
     let session = Session::spawn(server.name.clone(), "ssh", &launch.args, &launch.env, scrollback, ctx.clone())?;
     Ok((session, launch))
 }
@@ -459,6 +466,14 @@ mod tests {
         let mut output = ctx.run_ui(input, |ui| show(ui, state, db, || {}));
         output.textures_delta.clear();
         ctx.memory(|m| m.area_rect(egui::Id::new("ssh_sidebar"))).map(|r| r.width()).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_reconnect_can_prepare_its_launch_while_the_old_one_is_alive() {
+        let server = Server { name: "web".into(), host: "h".into(), passphrase: "pw".into(), ..Server::default() };
+        let first = launch::prepare(&server, next_launch_tag()).unwrap();
+        let second = launch::prepare(&server, next_launch_tag()).unwrap();
+        drop((first, second));
     }
 
     #[test]
