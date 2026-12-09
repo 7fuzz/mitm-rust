@@ -97,6 +97,22 @@ fn handle_keyboard(ui: &egui::Ui, session: &Session) {
     }
 }
 
+const MAX_EDGE_SCROLL_LINES: i32 = 6;
+
+/// Lines to scroll per frame while a selection is dragged past the top (positive, towards history) or the bottom
+/// (negative) of the view; the further out the pointer, the faster.
+fn edge_scroll_lines(y: f32, top: f32, bottom: f32, cell_h: f32) -> i32 {
+    let (beyond, up) = if y < top {
+        (top - y, true)
+    } else if y > bottom {
+        (y - bottom, false)
+    } else {
+        return 0;
+    };
+    let lines = ((1.0 + beyond / cell_h) as i32).min(MAX_EDGE_SCROLL_LINES);
+    if up { lines } else { -lines }
+}
+
 pub fn show(ui: &mut egui::Ui, session: &mut Session, theme: &Theme, font: &FontId) {
     let (cell_w, cell_h) = ui.fonts_mut(|f| (f.glyph_width(font, 'M'), f.row_height(font)));
     let available = ui.available_size();
@@ -139,6 +155,16 @@ pub fn show(ui: &mut egui::Ui, session: &mut Session, theme: &Theme, font: &Font
         } else {
             None
         };
+        if kind.is_none() && response.dragged() {
+            let lines = edge_scroll_lines(pos.y, rect.top(), rect.bottom(), cell_h);
+            if lines != 0 {
+                let mut term = session.term.lock().unwrap();
+                if !term.mode().contains(TermMode::ALT_SCREEN) {
+                    term.scroll_display(Scroll::Delta(lines));
+                }
+                ui.ctx().request_repaint();
+            }
+        }
         let (point, side) = cell_at(pos);
         let mut term = session.term.lock().unwrap();
         if let Some(kind) = kind {
@@ -267,6 +293,17 @@ fn paint(ui: &egui::Ui, session: &Session, theme: &Theme, font: &FontId, metrics
 
 #[cfg(test)]
 mod tests {
+    use super::edge_scroll_lines;
+
+    #[test]
+    fn dragging_past_an_edge_scrolls_that_way_faster_the_further_out() {
+        assert_eq!(edge_scroll_lines(50.0, 10.0, 100.0, 10.0), 0);
+        assert_eq!(edge_scroll_lines(5.0, 10.0, 100.0, 10.0), 1);
+        assert_eq!(edge_scroll_lines(-10.0, 10.0, 100.0, 10.0), 3);
+        assert_eq!(edge_scroll_lines(105.0, 10.0, 100.0, 10.0), -1);
+        assert_eq!(edge_scroll_lines(900.0, 10.0, 100.0, 10.0), -6);
+    }
+
     use super::*;
 
     #[test]
