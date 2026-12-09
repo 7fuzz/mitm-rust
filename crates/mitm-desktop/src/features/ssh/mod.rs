@@ -3,7 +3,6 @@
 mod agent;
 mod agent_dialog;
 mod agent_exec;
-mod agent_history;
 mod form;
 mod host;
 pub mod keyfile;
@@ -27,7 +26,6 @@ use mitm_terminal::Session;
 use crate::widgets::button::icon_button;
 use crate::ui::icons;
 use agent::{mode_label, AgentUi};
-use agent_history::HistoryView;
 use form::ServerForm;
 use launch::Launch;
 use run::RunPanel;
@@ -42,7 +40,6 @@ struct OpenSession {
     runs: RunPanel,
     exec: Option<Arc<agent_exec::TabExec>>,
     agent: AgentUi,
-    history: HistoryView,
     _launch: Launch,
 }
 
@@ -219,7 +216,7 @@ impl SshState {
         self.next_id += 1;
         match spawn(ctx, server, id, self.prefs.scrollback) {
             Ok((session, launch)) => {
-                self.sessions.push(OpenSession { id, server: server.clone(), session, runs: RunPanel::default(), exec: None, agent: AgentUi::default(), history: HistoryView::default(), _launch: launch });
+                self.sessions.push(OpenSession { id, server: server.clone(), session, runs: RunPanel::default(), exec: None, agent: AgentUi::default(), _launch: launch });
                 self.active = Some(id);
             }
             Err(e) => self.error = Some(e),
@@ -267,7 +264,7 @@ impl SshState {
             ui.centered_and_justified(|ui| ui.label(RichText::new("Pick a server to open a terminal").weak()));
             return;
         }
-        let (mut select, mut close, mut reconnect, mut toggle_runs, mut toggle_agent, mut toggle_history, mut revoke) = (None, None, None, false, false, false, None);
+        let (mut select, mut close, mut reconnect, mut toggle_runs, mut toggle_agent, mut revoke) = (None, None, None, false, false, None);
         let grants = self.agent.as_ref().map(|a| a.grants.clone());
         ui.horizontal_wrapped(|ui| {
             for open in &mut self.sessions {
@@ -296,7 +293,6 @@ impl SshState {
                 toggle_runs = ui.selectable_label(active.runs.open, "Run block").clicked();
                 if grants.is_some() {
                     toggle_agent = icon_button(ui, icons::LOCK_OPEN, "Agent access").clicked();
-                    toggle_history = icon_button(ui, icons::CLOCK_COUNTER_CLOCKWISE, "Agent history").clicked();
                 }
             }
         });
@@ -312,9 +308,6 @@ impl SshState {
             if toggle_agent {
                 open.agent.open = !open.agent.open;
             }
-            if toggle_history {
-                open.history.open = !open.history.open;
-            }
             if open.session.is_exited() {
                 egui::Panel::bottom("ssh_ended").show(ui, |ui| {
                     ui.horizontal(|ui| {
@@ -329,7 +322,9 @@ impl SshState {
                 });
             }
             if open.runs.open {
-                egui::Panel::bottom("ssh_run").resizable(true).default_size(280.0).show(ui, |ui| open.runs.show(ui, &open.server));
+                let tab = tab_id(open.id, &open.server.name);
+                let refused: Vec<_> = self.agent.as_ref().map(|a| a.journal.recent(Some(&tab), 200)).unwrap_or_default().into_iter().filter(|e| run::is_refusal(e.outcome)).collect();
+                egui::Panel::bottom("ssh_run").resizable(true).default_size(280.0).show(ui, |ui| open.runs.show(ui, &open.server, &refused));
             }
             let theme = self.prefs.theme(ui.visuals().dark_mode);
             let font = egui::FontId::monospace(self.prefs.font_size);
@@ -404,9 +399,7 @@ impl SshState {
         for open in self.sessions.iter_mut().filter(|s| s.agent.open) {
             open.agent.show(ctx, open.id, &open.server.name, &agent.grants, &tab_id(open.id, &open.server.name));
         }
-        for open in self.sessions.iter_mut().filter(|s| s.history.open) {
-            open.history.show(ctx, open.id, &open.server.name, &agent.journal, &tab_id(open.id, &open.server.name));
-        }
+
     }
 
     fn windows(&mut self, ctx: &egui::Context, db: &Db) {

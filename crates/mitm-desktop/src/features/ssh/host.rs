@@ -34,12 +34,12 @@ impl AgentHost for Bridge {
         self.registry.lock().unwrap().tabs.clone()
     }
 
-    fn run(&self, tab: &str, command: &str, timeout: Duration) -> BoxFuture<Result<RunOutput, ExecError>> {
+    fn run(&self, tab: &str, agent: &str, command: &str, timeout: Duration) -> BoxFuture<Result<RunOutput, ExecError>> {
         let exec = self.registry.lock().unwrap().execs.get(tab).cloned();
-        let command = command.to_string();
+        let (agent, command) = (agent.to_string(), command.to_string());
         Box::pin(async move {
             match exec {
-                Some(exec) => exec.run(&command, timeout).await,
+                Some(exec) => exec.run(&agent, &command, timeout).await,
                 None => Err(ExecError::NoSuchTab),
             }
         })

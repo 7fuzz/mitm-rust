@@ -193,7 +193,7 @@ mod agent {
             ]
         }
 
-        fn run(&self, _tab: &str, command: &str, _timeout: Duration) -> BoxFuture<Result<RunOutput, ExecError>> {
+        fn run(&self, _tab: &str, _agent: &str, command: &str, _timeout: Duration) -> BoxFuture<Result<RunOutput, ExecError>> {
             let result = match command {
                 "uptime" => Ok(RunOutput { text: "up 3 days\n".into(), exit: Some(0), truncated: false }),
                 "sleep" => Err(ExecError::TimedOut),

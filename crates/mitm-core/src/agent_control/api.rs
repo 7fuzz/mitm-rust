@@ -127,7 +127,7 @@ pub async fn run(core: &MitmCore, params: &Value) -> Result<Value, String> {
         Verdict::Run => {}
     }
 
-    match host.run(tab, command, timeout).await {
+    match host.run(tab, &agent, command, timeout).await {
         Ok(out) => {
             let outcome = if approved { Outcome::ApprovedByUser } else { Outcome::Ran };
             let (output, cut) = capped(out.text);

@@ -41,7 +41,7 @@ pub struct ConfirmRequest {
 
 pub trait AgentHost: Send + Sync {
     fn tabs(&self) -> Vec<TabInfo>;
-    fn run(&self, tab: &str, command: &str, timeout: Duration) -> BoxFuture<Result<RunOutput, ExecError>>;
+    fn run(&self, tab: &str, agent: &str, command: &str, timeout: Duration) -> BoxFuture<Result<RunOutput, ExecError>>;
     /// False when the user rejected the command or never answered.
     fn confirm(&self, request: ConfirmRequest) -> BoxFuture<bool>;
 }

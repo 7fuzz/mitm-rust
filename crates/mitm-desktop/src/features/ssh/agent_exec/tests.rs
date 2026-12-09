@@ -74,18 +74,18 @@ fn ran_blocks(events: &mut mpsc::UnboundedReceiver<UiEvent>) -> Vec<(String, Str
 #[tokio::test]
 async fn a_command_returns_its_output_and_exit_code_and_is_handed_to_the_history() {
     let mut rig = rig();
-    let out = rig.exec.run("echo hi; echo oops >&2; (exit 4)", WAIT).await.unwrap();
+    let out = rig.exec.run("claude", "echo hi; echo oops >&2; (exit 4)", WAIT).await.unwrap();
     assert_eq!(out, RunOutput { text: "hi\noops\n".into(), exit: Some(4), truncated: false });
     let Some(UiEvent::Ran { tab, run }) = rig.events.recv().await else { panic!("no history event") };
     assert_eq!(tab, "ssh:web#0");
-    assert!(run.by_agent);
+    assert_eq!(run.agent.as_deref(), Some("claude"));
     assert_eq!(run.block, "echo hi; echo oops >&2; (exit 4)");
 }
 
 #[tokio::test]
 async fn commands_for_one_tab_wait_their_turn_instead_of_being_refused() {
     let rig = rig();
-    let (a, b) = tokio::join!(rig.exec.run("sleep 0.2; echo first", WAIT), rig.exec.run("echo second", WAIT));
+    let (a, b) = tokio::join!(rig.exec.run("claude", "sleep 0.2; echo first", WAIT), rig.exec.run("claude", "echo second", WAIT));
     assert_eq!(a.unwrap().text, "first\n");
     assert_eq!(b.unwrap().text, "second\n");
 }
@@ -94,35 +94,35 @@ async fn commands_for_one_tab_wait_their_turn_instead_of_being_refused() {
 async fn a_caller_that_gives_up_while_waiting_never_runs() {
     let rig = rig();
     let marker = std::env::temp_dir().join(format!("mitm-never-{}", uuid::Uuid::new_v4()));
-    let slow = rig.exec.run("sleep 0.5", WAIT);
+    let slow = rig.exec.run("claude", "sleep 0.5", WAIT);
     let impatient = async {
         tokio::time::sleep(Duration::from_millis(50)).await;
-        let _ = tokio::time::timeout(Duration::from_millis(100), rig.exec.run(&format!("touch {}", marker.display()), WAIT)).await;
+        let _ = tokio::time::timeout(Duration::from_millis(100), rig.exec.run("claude", &format!("touch {}", marker.display()), WAIT)).await;
     };
     let (slow, _) = tokio::join!(slow, impatient);
     slow.unwrap();
-    assert_eq!(rig.exec.run("echo after", WAIT).await.unwrap().text, "after\n");
+    assert_eq!(rig.exec.run("claude", "echo after", WAIT).await.unwrap().text, "after\n");
     assert!(!marker.exists());
 }
 
 #[tokio::test]
 async fn a_command_past_its_timeout_is_stopped_and_reported() {
     let rig = rig();
-    assert_eq!(rig.exec.run("sleep 30", Duration::from_millis(200)).await, Err(ExecError::TimedOut));
+    assert_eq!(rig.exec.run("claude", "sleep 30", Duration::from_millis(200)).await, Err(ExecError::TimedOut));
 }
 
 #[tokio::test]
 async fn a_finished_session_refuses_commands() {
     let rig = rig();
     rig.exec.set_ended(true);
-    assert!(matches!(rig.exec.run("echo hi", WAIT).await, Err(ExecError::Disconnected(_))));
+    assert!(matches!(rig.exec.run("claude", "echo hi", WAIT).await, Err(ExecError::Disconnected(_))));
 }
 
 #[tokio::test]
 async fn the_current_command_is_visible_while_it_runs() {
     let rig = rig();
     assert_eq!(rig.exec.current(), None);
-    let (result, seen) = tokio::join!(rig.exec.run("sleep 0.3", WAIT), async {
+    let (result, seen) = tokio::join!(rig.exec.run("claude", "sleep 0.3", WAIT), async {
         tokio::time::sleep(Duration::from_millis(100)).await;
         rig.exec.current()
     });
@@ -135,24 +135,24 @@ async fn the_current_command_is_visible_while_it_runs() {
 async fn a_command_that_needs_sudo_waits_for_the_password_then_runs_and_the_password_stays_out_of_sight() {
     let mut rig = fake_sudo_rig();
     let asking = answer_sudo(&mut rig, Some("hunter2"));
-    let out = rig.exec.run("sudo -n echo rooted", WAIT).await.unwrap();
+    let out = rig.exec.run("claude", "sudo -n echo rooted", WAIT).await.unwrap();
     rig.events = asking.await.unwrap();
     assert_eq!(out.text, "rooted\n");
     assert!(rig.exec.shell().has_sudo());
     let shown: String = ran_blocks(&mut rig.events).into_iter().map(|(block, output)| format!("{block}{output}")).collect();
     assert!(!shown.contains("hunter2"));
-    assert_eq!(rig.exec.run("sudo echo again", WAIT).await.unwrap().text, "again\n");
+    assert_eq!(rig.exec.run("claude", "sudo echo again", WAIT).await.unwrap().text, "again\n");
 }
 
 #[tokio::test]
 async fn declining_the_prompt_or_a_wrong_password_reports_sudo_needs_password() {
     let mut rig = fake_sudo_rig();
     let asking = answer_sudo(&mut rig, None);
-    assert_eq!(rig.exec.run("sudo ls", WAIT).await, Err(ExecError::SudoNeedsPassword));
+    assert_eq!(rig.exec.run("claude", "sudo ls", WAIT).await, Err(ExecError::SudoNeedsPassword));
     rig.events = asking.await.unwrap();
     assert!(!rig.exec.shell().has_sudo());
     let asking = answer_sudo(&mut rig, Some("wrong"));
-    assert_eq!(rig.exec.run("sudo ls", WAIT).await, Err(ExecError::SudoNeedsPassword));
+    assert_eq!(rig.exec.run("claude", "sudo ls", WAIT).await, Err(ExecError::SudoNeedsPassword));
     asking.await.unwrap();
     assert!(!rig.exec.shell().has_sudo());
 }
@@ -161,17 +161,17 @@ async fn declining_the_prompt_or_a_wrong_password_reports_sudo_needs_password() 
 async fn forgetting_the_password_removes_the_function_from_the_shell() {
     let mut rig = fake_sudo_rig();
     let asking = answer_sudo(&mut rig, Some("hunter2"));
-    rig.exec.run("sudo true", WAIT).await.unwrap();
+    rig.exec.run("claude", "sudo true", WAIT).await.unwrap();
     asking.await.unwrap();
     rig.exec.shell().forget_sudo();
-    let out = rig.exec.run("echo \"[${__mitm_sudo_pw-unset}] $(type -t sudo)\"", WAIT).await.unwrap();
+    let out = rig.exec.run("claude", "echo \"[${__mitm_sudo_pw-unset}] $(type -t sudo)\"", WAIT).await.unwrap();
     assert_eq!(out.text, "[unset] file\n");
 }
 
 #[tokio::test]
 async fn pagers_are_off_in_the_remote_shell() {
     let rig = rig();
-    assert_eq!(rig.exec.run("echo $PAGER $SYSTEMD_PAGER", WAIT).await.unwrap().text, "cat cat\n");
+    assert_eq!(rig.exec.run("claude", "echo $PAGER $SYSTEMD_PAGER", WAIT).await.unwrap().text, "cat cat\n");
 }
 
 #[test]
