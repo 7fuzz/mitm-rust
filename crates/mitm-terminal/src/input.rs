@@ -82,6 +82,12 @@ pub(crate) fn clipboard_action(key: Key, m: Modifiers, has_selection: bool) -> O
     }
 }
 
+/// egui-winit turns Ctrl+X into `Event::Cut` and drops the key itself, so programs that use Ctrl+X (nano's exit)
+/// would never see it. It is sent on as the control byte unless the key event arrived as well.
+pub(crate) fn cut_is_ctrl_x(m: Modifiers, key_event_arrived: bool) -> bool {
+    m.ctrl && !m.shift && !m.alt && !key_event_arrived
+}
+
 pub(crate) fn paste_payload(text: &str, bracketed: bool) -> Vec<u8> {
     let text = text.replace("\r\n", "\r").replace('\n', "\r");
     if bracketed {
@@ -139,6 +145,14 @@ mod tests {
         assert_eq!(action(Key::C, Modifiers::CTRL, true), Some("copy and clear"));
         assert_eq!(action(Key::C, Modifiers::CTRL, false), None);
         assert_eq!(action(Key::C, Modifiers::CTRL | Modifiers::SHIFT, false), Some("copy"));
+    }
+
+    #[test]
+    fn a_cut_event_is_ctrl_x_for_the_program_unless_the_key_came_too() {
+        assert!(cut_is_ctrl_x(Modifiers::CTRL, false));
+        assert!(!cut_is_ctrl_x(Modifiers::CTRL, true));
+        assert!(!cut_is_ctrl_x(Modifiers::CTRL | Modifiers::SHIFT, false));
+        assert!(!cut_is_ctrl_x(NONE, false));
     }
 
     #[test]
