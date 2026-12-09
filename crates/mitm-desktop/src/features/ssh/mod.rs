@@ -2,6 +2,7 @@
 //! `SshState`, not the dock, so switching dock tabs keeps them running.
 mod agent;
 mod agent_dialog;
+mod agent_exec;
 mod agent_history;
 mod form;
 mod host;
@@ -15,7 +16,9 @@ pub mod store;
 use egui::{Align, Layout, RichText};
 use std::sync::Arc;
 
-use mitm_core::agent_control::host::{ExecError, TabInfo};
+use std::collections::HashMap;
+
+use mitm_core::agent_control::host::TabInfo;
 use mitm_core::agent_control::{Grants, Journal};
 use mitm_core::credentials;
 use mitm_core::db::Db;
@@ -37,6 +40,7 @@ struct OpenSession {
     server: Server,
     session: Session,
     runs: RunPanel,
+    exec: Option<Arc<agent_exec::TabExec>>,
     agent: AgentUi,
     history: HistoryView,
     _launch: Launch,
@@ -57,6 +61,7 @@ struct AgentLink {
     journal: Arc<Journal>,
     inbox: host::Inbox,
     confirms: agent_dialog::Confirms,
+    sudo_asks: agent_dialog::SudoAsks,
 }
 
 #[derive(Default)]
@@ -110,7 +115,7 @@ impl SshState {
     pub fn attach_agent(&mut self, core: &mitm_core::MitmCore, ctx: &egui::Context) {
         let (host, inbox) = host::link(ctx);
         core.set_agent_host(host);
-        self.agent = Some(AgentLink { grants: core.state.agent_grants.clone(), journal: core.state.agent_journal.clone(), inbox, confirms: Default::default() });
+        self.agent = Some(AgentLink { grants: core.state.agent_grants.clone(), journal: core.state.agent_journal.clone(), inbox, confirms: Default::default(), sudo_asks: Default::default() });
     }
 
     fn tick(&mut self, ctx: &egui::Context) {
@@ -119,32 +124,40 @@ impl SshState {
             open.runs.tick(&open.server.name, auto_copy, ctx);
         }
         let Some(agent) = &mut self.agent else { return };
-        let tabs = self.sessions.iter().map(|s| TabInfo { tab: tab_id(s.id, &s.server.name), server: s.server.name.clone(), connected: !s.session.is_exited() }).collect();
-        agent.inbox.publish(tabs);
-        while let Some(request) = agent.inbox.next() {
-            match request {
-                host::Request::Run { tab, command, timeout, reply } => {
-                    match self.sessions.iter_mut().find(|s| tab_id(s.id, &s.server.name) == tab) {
-                        Some(open) if open.session.is_exited() => {
-                            let _ = reply.send(Err(ExecError::Disconnected("The session ended".into())));
-                        }
-                        Some(open) => open.runs.start_agent(ctx, &open.server, &command, timeout, reply),
-                        None => {
-                            let _ = reply.send(Err(ExecError::NoSuchTab));
-                        }
-                    }
-                }
-                host::Request::Confirm { request, reply } => {
+        let sender = agent.inbox.sender();
+        let (mut tabs, mut execs) = (Vec::new(), HashMap::new());
+        for open in &mut self.sessions {
+            let tab = tab_id(open.id, &open.server.name);
+            let exec = open.exec.get_or_insert_with(|| agent_exec::TabExec::new(tab.clone(), open.server.clone(), open.runs.shell(), ctx.clone(), sender.clone()));
+            exec.set_ended(open.session.is_exited());
+            tabs.push(TabInfo { tab: tab.clone(), server: open.server.name.clone(), connected: !open.session.is_exited() });
+            execs.insert(tab, exec.clone());
+        }
+        agent.inbox.publish(tabs, execs);
+        while let Some(event) = agent.inbox.next() {
+            match event {
+                host::UiEvent::Confirm { request, reply } => {
                     agent.confirms.add(request, reply, ctx.input(|i| i.time));
                     ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Critical));
                 }
+                host::UiEvent::NeedSudo { tab, command, reply } => {
+                    let server = self.sessions.iter().find(|s| tab_id(s.id, &s.server.name) == tab).map(|s| s.server.name.clone()).unwrap_or_default();
+                    agent.sudo_asks.add(server, command, reply);
+                }
+                host::UiEvent::Ran { tab, run } => {
+                    if let Some(open) = self.sessions.iter_mut().find(|s| tab_id(s.id, &s.server.name) == tab) {
+                        open.runs.adopt(run, &open.server.name, ctx);
+                    }
+                }
             }
         }
         agent.confirms.prune(&agent.grants);
-        for open in self.sessions.iter_mut().filter(|s| s.runs.has_sudo()) {
+        agent.sudo_asks.prune();
+        for open in &self.sessions {
+            let Some(exec) = &open.exec else { continue };
             if agent.grants.mode(&tab_id(open.id, &open.server.name)).is_none() {
-                open.runs.forget_sudo();
+                exec.shell().forget_sudo();
             }
         }
     }
@@ -206,7 +219,7 @@ impl SshState {
         self.next_id += 1;
         match spawn(ctx, server, id, self.prefs.scrollback) {
             Ok((session, launch)) => {
-                self.sessions.push(OpenSession { id, server: server.clone(), session, runs: RunPanel::default(), agent: AgentUi::default(), history: HistoryView::default(), _launch: launch });
+                self.sessions.push(OpenSession { id, server: server.clone(), session, runs: RunPanel::default(), exec: None, agent: AgentUi::default(), history: HistoryView::default(), _launch: launch });
                 self.active = Some(id);
             }
             Err(e) => self.error = Some(e),
@@ -227,6 +240,7 @@ impl SshState {
     fn close(&mut self, id: u64) {
         if let (Some(agent), Some(open)) = (&self.agent, self.sessions.iter().find(|s| s.id == id)) {
             agent.grants.revoke(&tab_id(id, &open.server.name));
+            open.runs.shell().kill();
         }
         self.sessions.retain(|s| s.id != id);
         if self.active == Some(id) {
@@ -263,7 +277,7 @@ impl SshState {
                 }
                 let granted = grants.as_ref().and_then(|g| open.agent.granted(g, &tab_id(open.id, &open.server.name)));
                 if let Some((agent, mode)) = granted {
-                    let busy = open.runs.agent_running().map(|c| c.chars().take(40).collect::<String>());
+                    let busy = open.exec.as_ref().and_then(|e| e.current()).map(|c| c.chars().take(40).collect::<String>());
                     let dot = RichText::new(format!("● {agent}")).color(crate::ui::theme::Tone::Accent.color(ui.visuals()));
                     ui.label(dot).on_hover_text(match busy {
                         Some(command) => format!("{}: {command}", mode_label(mode)),
@@ -380,8 +394,8 @@ impl SshState {
     }
 
     fn sudo_windows(&mut self, ctx: &egui::Context) {
-        for open in self.sessions.iter_mut().filter(|s| s.runs.asking_for_sudo()) {
-            open.runs.sudo_window(ctx, &open.server, open.id);
+        if let Some(agent) = &mut self.agent {
+            agent.sudo_asks.show(ctx);
         }
     }
 

@@ -107,6 +107,67 @@ impl Confirms {
     }
 }
 
+struct SudoAsk {
+    server: String,
+    command: String,
+    reply: oneshot::Sender<Option<String>>,
+    password: String,
+    reveal: bool,
+    focused: bool,
+}
+
+/// The sudo password an agent's command needs, asked here instead of in the terminal. It goes back to the waiting worker
+/// and nowhere else; no answer, or Esc, means none.
+#[derive(Default)]
+pub struct SudoAsks {
+    queue: Vec<SudoAsk>,
+}
+
+impl SudoAsks {
+    pub fn add(&mut self, server: String, command: String, reply: oneshot::Sender<Option<String>>) {
+        self.queue.push(SudoAsk { server, command, reply, password: String::new(), reveal: false, focused: false });
+    }
+
+    pub fn prune(&mut self) {
+        self.queue.retain(|a| !a.reply.is_closed());
+    }
+
+    fn answer(&mut self, password: Option<String>) {
+        if !self.queue.is_empty() {
+            let _ = self.queue.remove(0).reply.send(password);
+        }
+    }
+
+    pub fn show(&mut self, ctx: &egui::Context) {
+        let Some(ask) = self.queue.first_mut() else { return };
+        let (mut submit, mut cancel) = (false, false);
+        egui::Window::new(format!("sudo password for {}", ask.server)).id(egui::Id::new("agent_sudo")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.set_max_width(480.0);
+            ui.add(egui::Label::new(RichText::new(&ask.command).monospace()).wrap());
+            ui.horizontal(|ui| {
+                let edit = ui.add(egui::TextEdit::singleline(&mut ask.password).password(!ask.reveal).hint_text("sudo password"));
+                if !std::mem::replace(&mut ask.focused, true) {
+                    edit.request_focus();
+                }
+                if ui.small_button(if ask.reveal { "Hide" } else { "Show" }).clicked() {
+                    ask.reveal = !ask.reveal;
+                }
+                submit = edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            });
+            ui.horizontal(|ui| {
+                submit |= ui.add_enabled(!ask.password.is_empty(), egui::Button::new("Continue")).clicked();
+                cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape));
+            });
+        });
+        if cancel {
+            self.answer(None);
+        } else if submit {
+            let password = std::mem::take(&mut ask.password);
+            self.answer(Some(password));
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
