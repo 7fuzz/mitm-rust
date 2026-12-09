@@ -1,4 +1,4 @@
-use crate::input::{clipboard_action, key_bytes, paste_payload, ClipboardAction};
+use crate::input::{clipboard_action, cut_is_ctrl_x, key_bytes, paste_payload, ClipboardAction};
 use crate::primary;
 use crate::session::Session;
 use crate::theme::Theme;
@@ -7,7 +7,7 @@ use alacritty_terminal::index::{Column, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::cell::Flags;
 use alacritty_terminal::term::{viewport_to_point, TermMode};
-use egui::{Event, EventFilter, FontId, PointerButton, Pos2, Rect, Sense, Vec2};
+use egui::{Event, EventFilter, FontId, Key, PointerButton, Pos2, Rect, Sense, Vec2};
 
 const PADDING: f32 = 4.0;
 
@@ -64,9 +64,16 @@ fn handle_keyboard(ui: &egui::Ui, session: &Session) {
     let alt = ui.input(|i| i.modifiers.alt);
     let mode = *session.term.lock().unwrap().mode();
     let has_selection = selected_text(session).is_some();
+    let modifiers = ui.input(|i| i.modifiers);
+    let ctrl_x_key = events.iter().any(|e| matches!(e, Event::Key { key: Key::X, pressed: true, modifiers, .. } if modifiers.ctrl));
     for event in events {
         match event {
             Event::Paste(text) => write_paste(session, &text),
+            Event::Cut if cut_is_ctrl_x(modifiers, ctrl_x_key) => {
+                clear_selection(session);
+                session.term.lock().unwrap().scroll_display(Scroll::Bottom);
+                session.write(&[0x18]);
+            }
             Event::Key { key, pressed: true, modifiers, .. } => match clipboard_action(key, modifiers, has_selection) {
                 Some(ClipboardAction::Copy) => copy_selection(session),
                 Some(ClipboardAction::CopyAndClear) => {
