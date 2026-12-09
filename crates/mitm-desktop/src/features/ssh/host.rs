@@ -1,66 +1,82 @@
-//! Carries agent requests from the control socket's threads to the UI thread, which owns the sessions. Replies come
-//! back over one-shot channels; a dropped reply sender means nobody answered.
+//! Joins the control socket's threads to the UI. Commands go straight to each tab's worker; what needs the user or the
+//! sessions (a confirmation, a sudo password, a finished run for the history) comes to the UI as an event, and a reply
+//! sender dropped without an answer means nobody answered.
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use mitm_core::agent_control::host::{AgentHost, BoxFuture, ConfirmRequest, ExecError, RunOutput, TabInfo};
 use tokio::sync::{mpsc, oneshot};
 
-pub enum Request {
-    Run { tab: String, command: String, timeout: Duration, reply: oneshot::Sender<Result<RunOutput, ExecError>> },
+use super::agent_exec::TabExec;
+use super::run::Run;
+
+pub enum UiEvent {
     Confirm { request: ConfirmRequest, reply: oneshot::Sender<bool> },
+    NeedSudo { tab: String, command: String, reply: oneshot::Sender<Option<String>> },
+    Ran { tab: String, run: Run },
+}
+
+#[derive(Default)]
+struct Registry {
+    tabs: Vec<TabInfo>,
+    execs: HashMap<String, Arc<TabExec>>,
 }
 
 struct Bridge {
-    requests: mpsc::UnboundedSender<Request>,
-    tabs: Arc<Mutex<Vec<TabInfo>>>,
+    events: mpsc::UnboundedSender<UiEvent>,
+    registry: Arc<Mutex<Registry>>,
     ctx: egui::Context,
 }
 
 impl AgentHost for Bridge {
     fn tabs(&self) -> Vec<TabInfo> {
-        self.tabs.lock().unwrap().clone()
+        self.registry.lock().unwrap().tabs.clone()
     }
 
     fn run(&self, tab: &str, command: &str, timeout: Duration) -> BoxFuture<Result<RunOutput, ExecError>> {
-        let (reply, answer) = oneshot::channel();
-        let request = Request::Run { tab: tab.to_string(), command: command.to_string(), timeout, reply };
-        let sent = self.requests.send(request).is_ok();
-        self.ctx.request_repaint();
+        let exec = self.registry.lock().unwrap().execs.get(tab).cloned();
+        let command = command.to_string();
         Box::pin(async move {
-            if !sent {
-                return Err(ExecError::Disconnected("The app is closing".into()));
+            match exec {
+                Some(exec) => exec.run(&command, timeout).await,
+                None => Err(ExecError::NoSuchTab),
             }
-            answer.await.unwrap_or_else(|_| Err(ExecError::Disconnected("The tab went away".into())))
         })
     }
 
     fn confirm(&self, request: ConfirmRequest) -> BoxFuture<bool> {
         let (reply, answer) = oneshot::channel();
-        let sent = self.requests.send(Request::Confirm { request, reply }).is_ok();
+        let sent = self.events.send(UiEvent::Confirm { request, reply }).is_ok();
         self.ctx.request_repaint();
         Box::pin(async move { sent && answer.await.unwrap_or(false) })
     }
 }
 
 pub struct Inbox {
-    requests: mpsc::UnboundedReceiver<Request>,
-    tabs: Arc<Mutex<Vec<TabInfo>>>,
+    events: mpsc::UnboundedReceiver<UiEvent>,
+    sender: mpsc::UnboundedSender<UiEvent>,
+    registry: Arc<Mutex<Registry>>,
 }
 
 impl Inbox {
-    pub fn publish(&self, tabs: Vec<TabInfo>) {
-        *self.tabs.lock().unwrap() = tabs;
+    /// What the control socket sees of the open tabs; refreshed by the UI.
+    pub fn publish(&self, tabs: Vec<TabInfo>, execs: HashMap<String, Arc<TabExec>>) {
+        *self.registry.lock().unwrap() = Registry { tabs, execs };
     }
 
-    pub fn next(&mut self) -> Option<Request> {
-        self.requests.try_recv().ok()
+    pub fn sender(&self) -> mpsc::UnboundedSender<UiEvent> {
+        self.sender.clone()
+    }
+
+    pub fn next(&mut self) -> Option<UiEvent> {
+        self.events.try_recv().ok()
     }
 }
 
 pub fn link(ctx: &egui::Context) -> (Arc<dyn AgentHost>, Inbox) {
-    let (requests, receiver) = mpsc::unbounded_channel();
-    let tabs = Arc::new(Mutex::new(Vec::new()));
-    let bridge = Bridge { requests, tabs: tabs.clone(), ctx: ctx.clone() };
-    (Arc::new(bridge), Inbox { requests: receiver, tabs })
+    let (sender, events) = mpsc::unbounded_channel();
+    let registry = Arc::new(Mutex::new(Registry::default()));
+    let bridge = Bridge { events: sender.clone(), registry: registry.clone(), ctx: ctx.clone() };
+    (Arc::new(bridge), Inbox { events, sender, registry })
 }
