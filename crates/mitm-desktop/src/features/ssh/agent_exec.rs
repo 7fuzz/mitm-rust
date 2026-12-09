@@ -45,22 +45,22 @@ impl TabExec {
         self.current.lock().unwrap().clone()
     }
 
-    pub async fn run(&self, command: &str, timeout: Duration) -> Result<RunOutput, ExecError> {
+    pub async fn run(&self, agent: &str, command: &str, timeout: Duration) -> Result<RunOutput, ExecError> {
         let _turn = self.gate.lock().await;
         if self.ended.load(Ordering::Relaxed) {
             return Err(ExecError::Disconnected("The session ended".into()));
         }
         *self.current.lock().unwrap() = Some(command.to_string());
-        let result = self.with_sudo(command, timeout).await;
+        let result = self.with_sudo(agent, command, timeout).await;
         *self.current.lock().unwrap() = None;
         result
     }
 
-    async fn with_sudo(&self, command: &str, timeout: Duration) -> Result<RunOutput, ExecError> {
-        match self.attempt(command, None, timeout).await {
+    async fn with_sudo(&self, agent: &str, command: &str, timeout: Duration) -> Result<RunOutput, ExecError> {
+        match self.attempt(agent, command, None, timeout).await {
             Err(ExecError::SudoNeedsPassword) if !self.shell.has_sudo() => {
                 let Some(mut password) = self.ask_password(command).await else { return Err(ExecError::SudoNeedsPassword) };
-                let result = self.attempt(command, Some(&password), timeout).await;
+                let result = self.attempt(agent, command, Some(&password), timeout).await;
                 password.zeroize();
                 if result == Err(ExecError::SudoNeedsPassword) {
                     self.shell.forget_sudo();
@@ -82,13 +82,13 @@ impl TabExec {
         tokio::time::timeout(SUDO_ASK_WAIT, answer).await.ok()?.ok()?
     }
 
-    async fn attempt(&self, command: &str, password: Option<&str>, timeout: Duration) -> Result<RunOutput, ExecError> {
+    async fn attempt(&self, agent: &str, command: &str, password: Option<&str>, timeout: Duration) -> Result<RunOutput, ExecError> {
         let payload = match password {
             Some(password) => format!("{}\n{command}", sudo_setup(password)),
             None => command.to_string(),
         };
         let (mut run, events) = Run::new(0, command.to_string());
-        run.by_agent = true;
+        run.agent = Some(agent.to_string());
         self.shell.submit(&self.server, &self.ctx, &payload, events).map_err(ExecError::Disconnected)?;
         if password.is_some() {
             self.shell.mark_sudo();

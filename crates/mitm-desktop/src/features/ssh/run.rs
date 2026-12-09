@@ -8,12 +8,14 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use base64::Engine;
+use mitm_core::agent_control::{JournalEntry, Outcome};
 use egui::{Key, Modifiers};
 
 use super::keyfile::create_private_dir;
 use super::launch::{self, Launch};
 
 use super::store::Server;
+use crate::ui::theme::Tone;
 
 const OUTPUT_CAP: usize = 8 << 20;
 const HISTORY: usize = 20;
@@ -50,7 +52,8 @@ pub(super) struct Run {
     pub(super) truncated: bool,
     pub(super) status: Status,
     path: Option<PathBuf>,
-    pub(super) by_agent: bool,
+    pub(super) agent: Option<String>,
+    at_ms: i64,
     events: mpsc::Receiver<Event>,
 }
 
@@ -64,7 +67,8 @@ impl Run {
             truncated: false,
             status: Status::Running,
             path: None,
-            by_agent: false,
+            agent: None,
+            at_ms: chrono::Utc::now().timestamp_millis(),
             events,
         };
         (run, tx)
@@ -366,7 +370,7 @@ pub struct RunPanel {
 }
 
 impl RunPanel {
-    pub fn show(&mut self, ui: &mut egui::Ui, server: &Server) {
+    pub fn show(&mut self, ui: &mut egui::Ui, server: &Server, refused: &[JournalEntry]) {
         let busy = self.runs.iter().any(Run::running);
         let input_id = ui.make_persistent_id("ssh_run_input");
         let submit = ui.memory(|m| m.has_focus(input_id)) && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
@@ -398,10 +402,17 @@ impl RunPanel {
         });
         ui.separator();
         let mut reuse = None;
+        let mut items: Vec<Item> = self.runs.iter().map(Item::Run).chain(refused.iter().map(Item::Refused)).collect();
+        items.sort_by_key(|item| std::cmp::Reverse(item.at_ms()));
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
-            for (index, run) in self.runs.iter().enumerate() {
-                if run_view(ui, run, index == 0) {
-                    reuse = Some(run.block.clone());
+            for (index, item) in items.iter().enumerate() {
+                match item {
+                    Item::Run(run) => {
+                        if run_view(ui, run, index == 0) {
+                            reuse = Some(run.block.clone());
+                        }
+                    }
+                    Item::Refused(entry) => refused_view(ui, entry),
                 }
             }
         });
@@ -436,7 +447,7 @@ impl RunPanel {
     pub fn tick(&mut self, server: &str, auto_copy: bool, ctx: &egui::Context) {
         for run in &mut self.runs {
             if run.poll() {
-                run.finish(server, auto_copy && !run.by_agent, ctx);
+                run.finish(server, auto_copy && run.agent.is_none(), ctx);
             }
         }
     }
@@ -455,6 +466,42 @@ impl RunPanel {
     }
 }
 
+enum Item<'a> {
+    Run(&'a Run),
+    Refused(&'a JournalEntry),
+}
+
+impl Item<'_> {
+    fn at_ms(&self) -> i64 {
+        match self {
+            Item::Run(run) => run.at_ms,
+            Item::Refused(entry) => entry.at_ms,
+        }
+    }
+}
+
+/// The agent calls that never ran, so the history shows what was asked as well as what happened.
+pub fn is_refusal(outcome: Outcome) -> bool {
+    matches!(outcome, Outcome::RejectedByUser | Outcome::BlockedByMode | Outcome::NotGranted | Outcome::BadPassphrase)
+}
+
+fn refused_view(ui: &mut egui::Ui, entry: &JournalEntry) {
+    let label = match entry.outcome {
+        Outcome::RejectedByUser => "rejected",
+        Outcome::BlockedByMode => "blocked",
+        Outcome::NotGranted => "not granted",
+        _ => "bad passphrase",
+    };
+    let first_line: String = entry.command.lines().next().unwrap_or_default().chars().take(80).collect();
+    ui.horizontal(|ui| {
+        ui.colored_label(Tone::Danger.color(ui.visuals()), format!("{} · {label}", entry.agent));
+        ui.label(egui::RichText::new(first_line).monospace()).on_hover_text(if entry.detail.is_empty() { entry.command.clone() } else { format!("{}\n{}", entry.command, entry.detail) });
+        if ui.small_button("Copy command").clicked() {
+            ui.ctx().copy_text(entry.command.clone());
+        }
+    });
+}
+
 /// Returns true when the run's command should go back into the input.
 fn run_view(ui: &mut egui::Ui, run: &Run, newest: bool) -> bool {
     let first_line: String = run.block.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().chars().take(80).collect();
@@ -465,7 +512,8 @@ fn run_view(ui: &mut egui::Ui, run: &Run, newest: bool) -> bool {
         Status::Failed(_) => "failed".into(),
     };
     let mut reuse = false;
-    let header = egui::CollapsingHeader::new(format!("{status}  {first_line}")).id_salt(run.serial).default_open(newest).show(ui, |ui| {
+    let who = run.agent.as_ref().map(|agent| format!("{agent} · ")).unwrap_or_default();
+    let header = egui::CollapsingHeader::new(format!("{who}{status}  {first_line}")).id_salt(run.serial).default_open(newest).show(ui, |ui| {
         ui.horizontal(|ui| {
             if ui.small_button("Copy").clicked() {
                 ui.ctx().copy_text(run.output.clone());
@@ -578,6 +626,13 @@ mod tests {
         drop(shell);
         wait(&mut run);
         assert_eq!(run.status, Status::Exited(None));
+    }
+
+    #[test]
+    fn only_calls_that_never_ran_are_listed_apart_from_the_runs() {
+        use Outcome::*;
+        let apart: Vec<_> = [Ran, ApprovedByUser, RejectedByUser, BlockedByMode, NotGranted, TimedOut, BadPassphrase, Failed].into_iter().filter(|o| is_refusal(*o)).collect();
+        assert_eq!(apart, [RejectedByUser, BlockedByMode, NotGranted, BadPassphrase]);
     }
 
     #[test]
