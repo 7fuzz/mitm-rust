@@ -266,35 +266,42 @@ impl SshState {
         }
         let (mut select, mut close, mut reconnect, mut toggle_runs, mut toggle_agent, mut revoke) = (None, None, None, false, false, None);
         let grants = self.agent.as_ref().map(|a| a.grants.clone());
-        ui.horizontal_wrapped(|ui| {
-            for open in &mut self.sessions {
-                let label = if open.session.is_exited() { format!("{} (ended)", open.server.name) } else { open.server.name.clone() };
-                if ui.selectable_label(self.active == Some(open.id), label).clicked() {
-                    select = Some(open.id);
-                }
-                let granted = grants.as_ref().and_then(|g| open.agent.granted(g, &tab_id(open.id, &open.server.name)));
-                if let Some((agent, mode)) = granted {
-                    let busy = open.exec.as_ref().and_then(|e| e.current()).map(|c| c.chars().take(40).collect::<String>());
-                    let dot = RichText::new(format!("● {agent}")).color(crate::ui::theme::Tone::Accent.color(ui.visuals()));
-                    ui.label(dot).on_hover_text(match busy {
-                        Some(command) => format!("{}: {command}", mode_label(mode)),
-                        None => mode_label(mode).to_string(),
-                    });
-                    if icon_button(ui, icons::LOCK, "Revoke agent access").clicked() {
-                        revoke = Some(open.id);
+        let active_runs_open = self.sessions.iter().find(|s| Some(s.id) == self.active).map(|s| s.runs.open);
+        let active_id = self.active;
+        ui.horizontal(|ui| {
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(runs_open) = active_runs_open {
+                    if grants.is_some() {
+                        toggle_agent = icon_button(ui, icons::LOCK_OPEN, "Agent access").clicked();
                     }
+                    toggle_runs = ui.selectable_label(runs_open, "Run block").clicked();
+                    ui.separator();
                 }
-                if icon_button(ui, icons::X, "Close").clicked() {
-                    close = Some(open.id);
+                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                for open in &mut self.sessions {
+                    let label = if open.session.is_exited() { format!("{} (ended)", open.server.name) } else { open.server.name.clone() };
+                    if ui.selectable_label(active_id == Some(open.id), label).clicked() {
+                        select = Some(open.id);
+                    }
+                    let granted = grants.as_ref().and_then(|g| open.agent.granted(g, &tab_id(open.id, &open.server.name)));
+                    if let Some((agent, mode)) = granted {
+                        let busy = open.exec.as_ref().and_then(|e| e.current()).map(|c| c.chars().take(40).collect::<String>());
+                        let dot = RichText::new(format!("● {agent}")).color(crate::ui::theme::Tone::Accent.color(ui.visuals()));
+                        ui.label(dot).on_hover_text(match busy {
+                            Some(command) => format!("{}: {command}", mode_label(mode)),
+                            None => mode_label(mode).to_string(),
+                        });
+                        if icon_button(ui, icons::LOCK, "Revoke agent access").clicked() {
+                            revoke = Some(open.id);
+                        }
+                    }
+                    if icon_button(ui, icons::X, "Close").clicked() {
+                        close = Some(open.id);
+                    }
+                    ui.add_space(6.0);
                 }
-                ui.add_space(6.0);
-            }
-            if let Some(active) = self.sessions.iter().find(|s| Some(s.id) == self.active) {
-                toggle_runs = ui.selectable_label(active.runs.open, "Run block").clicked();
-                if grants.is_some() {
-                    toggle_agent = icon_button(ui, icons::LOCK_OPEN, "Agent access").clicked();
-                }
-            }
+                });
+            });
         });
         ui.separator();
         if let Some(id) = select {
