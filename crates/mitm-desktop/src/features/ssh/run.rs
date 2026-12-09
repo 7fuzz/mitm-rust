@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
 use base64::Engine;
+use chrono::{DateTime, Datelike, Local};
 use mitm_core::agent_control::{JournalEntry, Outcome};
 use egui::{Key, Modifiers};
 
@@ -15,7 +16,9 @@ use super::keyfile::create_private_dir;
 use super::launch::{self, Launch};
 
 use super::store::Server;
+use crate::ui::icons;
 use crate::ui::theme::Tone;
+use crate::widgets::button::icon_button;
 
 const OUTPUT_CAP: usize = 8 << 20;
 const HISTORY: usize = 20;
@@ -53,7 +56,8 @@ pub(super) struct Run {
     pub(super) status: Status,
     path: Option<PathBuf>,
     pub(super) agent: Option<String>,
-    at_ms: i64,
+    pub(super) at_ms: i64,
+    ended_ms: Option<i64>,
     events: mpsc::Receiver<Event>,
 }
 
@@ -69,6 +73,7 @@ impl Run {
             path: None,
             agent: None,
             at_ms: chrono::Utc::now().timestamp_millis(),
+            ended_ms: None,
             events,
         };
         (run, tx)
@@ -89,6 +94,9 @@ impl Run {
                     finished = true;
                 }
             }
+        }
+        if finished {
+            self.ended_ms = Some(chrono::Utc::now().timestamp_millis());
         }
         finished
     }
@@ -367,6 +375,8 @@ pub struct RunPanel {
     shell: SharedShell,
     next_serial: u64,
     error: Option<String>,
+    /// Runs whose result has been opened at least once; the rest carry a mark.
+    seen: std::collections::HashSet<u64>,
 }
 
 impl RunPanel {
@@ -402,20 +412,41 @@ impl RunPanel {
         });
         ui.separator();
         let mut reuse = None;
+        let mut force = None;
+        let unseen = self.runs.iter().filter(|r| !self.seen.contains(&r.serial)).count();
+        ui.horizontal(|ui| {
+            if icon_button(ui, icons::CARET_DOWN, "Expand all").clicked() {
+                force = Some(true);
+            }
+            if icon_button(ui, icons::CARET_UP, "Collapse all").clicked() {
+                force = Some(false);
+            }
+            if unseen > 0 {
+                ui.colored_label(Tone::Accent.color(ui.visuals()), format!("{unseen} new"));
+            }
+        });
+        let now = chrono::Local::now();
         let mut items: Vec<Item> = self.runs.iter().map(Item::Run).chain(refused.iter().map(Item::Refused)).collect();
         items.sort_by_key(|item| std::cmp::Reverse(item.at_ms()));
+        let mut opened = Vec::new();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for (index, item) in items.iter().enumerate() {
                 match item {
                     Item::Run(run) => {
-                        if run_view(ui, run, index == 0) {
+                        let row = RunRow { new: !self.seen.contains(&run.serial), start_open: index == 0 && run.agent.is_none(), force, now };
+                        let shown = run_view(ui, run, &row);
+                        if shown.reuse {
                             reuse = Some(run.block.clone());
                         }
+                        if shown.opened {
+                            opened.push(run.serial);
+                        }
                     }
-                    Item::Refused(entry) => refused_view(ui, entry),
+                    Item::Refused(entry) => refused_view(ui, entry, now),
                 }
             }
         });
+        self.seen.extend(opened);
         if let Some(block) = reuse {
             self.input = block;
         }
@@ -485,7 +516,7 @@ pub fn is_refusal(outcome: Outcome) -> bool {
     matches!(outcome, Outcome::RejectedByUser | Outcome::BlockedByMode | Outcome::NotGranted | Outcome::BadPassphrase)
 }
 
-fn refused_view(ui: &mut egui::Ui, entry: &JournalEntry) {
+fn refused_view(ui: &mut egui::Ui, entry: &JournalEntry, now: DateTime<Local>) {
     let label = match entry.outcome {
         Outcome::RejectedByUser => "rejected",
         Outcome::BlockedByMode => "blocked",
@@ -494,6 +525,7 @@ fn refused_view(ui: &mut egui::Ui, entry: &JournalEntry) {
     };
     let first_line: String = entry.command.lines().next().unwrap_or_default().chars().take(80).collect();
     ui.horizontal(|ui| {
+        ui.weak(when_label(at_local(entry.at_ms), now));
         ui.colored_label(Tone::Danger.color(ui.visuals()), format!("{} · {label}", entry.agent));
         ui.label(egui::RichText::new(first_line).monospace()).on_hover_text(if entry.detail.is_empty() { entry.command.clone() } else { format!("{}\n{}", entry.command, entry.detail) });
         if ui.small_button("Copy command").clicked() {
@@ -502,18 +534,79 @@ fn refused_view(ui: &mut egui::Ui, entry: &JournalEntry) {
     });
 }
 
-/// Returns true when the run's command should go back into the input.
-fn run_view(ui: &mut egui::Ui, run: &Run, newest: bool) -> bool {
-    let first_line: String = run.block.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().chars().take(80).collect();
+struct RunRow {
+    new: bool,
+    start_open: bool,
+    force: Option<bool>,
+    now: DateTime<Local>,
+}
+
+struct RowResult {
+    /// The run's command should go back into the input.
+    reuse: bool,
+    opened: bool,
+}
+
+fn at_local(at_ms: i64) -> DateTime<Local> {
+    DateTime::from_timestamp_millis(at_ms).unwrap_or_default().with_timezone(&Local)
+}
+
+/// Time of day for today, and enough of the date for anything older.
+fn when_label(at: DateTime<Local>, now: DateTime<Local>) -> String {
+    let days_ago = (now.date_naive() - at.date_naive()).num_days();
+    match days_ago {
+        0 => at.format("%H:%M:%S").to_string(),
+        1 => at.format("Yesterday %H:%M").to_string(),
+        _ if at.year() == now.year() => at.format("%b %d %H:%M").to_string(),
+        _ => at.format("%Y-%m-%d %H:%M").to_string(),
+    }
+}
+
+fn took(ms: i64) -> String {
+    match ms.max(0) {
+        ms if ms < 1000 => format!("{ms}ms"),
+        ms if ms < 60_000 => format!("{:.1}s", ms as f64 / 1000.0),
+        ms => format!("{}m {:02}s", ms / 60_000, ms % 60_000 / 1000),
+    }
+}
+
+fn status_tone(status: &Status) -> Tone {
+    match status {
+        Status::Running => Tone::Info,
+        Status::Exited(Some(0)) => Tone::Success,
+        Status::Exited(Some(_)) | Status::Failed(_) => Tone::Danger,
+        Status::Exited(None) => Tone::Caution,
+    }
+}
+
+fn header_text(ui: &egui::Ui, run: &Run, row: &RunRow) -> egui::text::LayoutJob {
+    let visuals = ui.visuals();
+    let (body, mono) = (egui::TextStyle::Body.resolve(ui.style()), egui::TextStyle::Monospace.resolve(ui.style()));
+    let mut job = egui::text::LayoutJob::default();
+    let mut part = |text: String, font: &egui::FontId, color: egui::Color32| job.append(&text, 0.0, egui::TextFormat::simple(font.clone(), color));
+    if row.new {
+        part("●  ".into(), &body, Tone::Accent.color(visuals));
+    }
+    part(format!("{}  ", when_label(at_local(run.at_ms), row.now)), &body, visuals.weak_text_color());
+    part(format!("{}  ", run.agent.as_deref().unwrap_or("you")), &body, if run.agent.is_some() { Tone::Accent.color(visuals) } else { visuals.weak_text_color() });
     let status = match &run.status {
         Status::Running => "running".to_string(),
         Status::Exited(Some(code)) => format!("exit {code}"),
         Status::Exited(None) => "stopped".into(),
         Status::Failed(_) => "failed".into(),
     };
+    part(format!("{status}  "), &body, status_tone(&run.status).color(visuals));
+    if let Some(ended) = run.ended_ms {
+        part(format!("{}  ", took(ended - run.at_ms)), &body, visuals.weak_text_color());
+    }
+    let first_line: String = run.block.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().chars().take(80).collect();
+    part(first_line, &mono, visuals.text_color());
+    job
+}
+
+fn run_view(ui: &mut egui::Ui, run: &Run, row: &RunRow) -> RowResult {
     let mut reuse = false;
-    let who = run.agent.as_ref().map(|agent| format!("{agent} · ")).unwrap_or_default();
-    let header = egui::CollapsingHeader::new(format!("{who}{status}  {first_line}")).id_salt(run.serial).default_open(newest).show(ui, |ui| {
+    let header = egui::CollapsingHeader::new(header_text(ui, run, row)).id_salt(run.serial).default_open(row.start_open).open(row.force).show(ui, |ui| {
         ui.horizontal(|ui| {
             if ui.small_button("Copy").clicked() {
                 ui.ctx().copy_text(run.output.clone());
@@ -538,8 +631,9 @@ fn run_view(ui: &mut egui::Ui, run: &Run, newest: bool) -> bool {
         ui.add(egui::TextEdit::multiline(&mut &*shown).font(egui::TextStyle::Monospace).desired_width(f32::INFINITY).desired_rows(1));
     });
     let full: String = run.block.chars().take(TOOLTIP_CHARS).collect();
+    let opened = header.body_returned.is_some();
     header.header_response.on_hover_text(full);
-    reuse
+    RowResult { reuse, opened }
 }
 
 #[cfg(test)]
@@ -633,6 +727,49 @@ mod tests {
         use Outcome::*;
         let apart: Vec<_> = [Ran, ApprovedByUser, RejectedByUser, BlockedByMode, NotGranted, TimedOut, BadPassphrase, Failed].into_iter().filter(|o| is_refusal(*o)).collect();
         assert_eq!(apart, [RejectedByUser, BlockedByMode, NotGranted, BadPassphrase]);
+    }
+
+    fn local(y: i32, m: u32, d: u32, h: u32, min: u32) -> DateTime<Local> {
+        use chrono::TimeZone;
+        Local.with_ymd_and_hms(y, m, d, h, min, 7).unwrap()
+    }
+
+    #[test]
+    fn the_time_shows_the_date_only_when_it_is_not_today() {
+        let now = local(2026, 12, 9, 15, 30);
+        assert_eq!(when_label(local(2026, 12, 9, 9, 5), now), "09:05:07");
+        assert_eq!(when_label(local(2026, 12, 8, 23, 59), now), "Yesterday 23:59");
+        assert_eq!(when_label(local(2026, 12, 1, 8, 0), now), "Dec 01 08:00");
+        assert_eq!(when_label(local(2025, 12, 31, 8, 0), now), "2025-12-31 08:00");
+    }
+
+    #[test]
+    fn durations_read_in_the_unit_that_fits() {
+        assert_eq!([took(-5), took(340), took(1200), took(59_900), took(125_000)], ["0ms", "340ms", "1.2s", "59.9s", "2m 05s"]);
+    }
+
+    #[test]
+    fn a_finished_run_records_when_it_ended() {
+        let mut shell = local_shell();
+        let run = run_in(&mut shell, "echo hi");
+        assert!(run.ended_ms.is_some_and(|end| end >= run.at_ms));
+    }
+
+    #[test]
+    fn only_the_newest_own_run_opens_by_itself_and_counts_as_seen() {
+        let mut panel = RunPanel { open: true, ..RunPanel::default() };
+        for (serial, agent) in [(0, None), (1, Some("claude".to_string())), (2, None)] {
+            let (mut run, _tx) = Run::new(serial, format!("cmd {serial}"));
+            run.agent = agent;
+            run.status = Status::Exited(Some(0));
+            run.at_ms += serial as i64;
+            panel.runs.insert(0, run);
+        }
+        let ctx = egui::Context::default();
+        let mut frame = || ctx.run_ui(egui::RawInput::default(), |ui| panel.show(ui, &Server::default(), &[])).textures_delta.clear();
+        frame();
+        frame();
+        assert_eq!(panel.seen, std::collections::HashSet::from([2]));
     }
 
     #[test]
