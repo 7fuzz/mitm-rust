@@ -277,7 +277,7 @@ impl SshState {
                     toggle_runs = ui.selectable_label(runs_open, "Run block").clicked();
                     ui.separator();
                 }
-                ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                egui::ScrollArea::horizontal().auto_shrink([false, true]).scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden).show(ui, |ui| ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                 for open in &mut self.sessions {
                     let label = if open.session.is_exited() { format!("{} (ended)", open.server.name) } else { open.server.name.clone() };
                     if ui.selectable_label(active_id == Some(open.id), label).clicked() {
@@ -286,10 +286,10 @@ impl SshState {
                     let granted = grants.as_ref().and_then(|g| open.agent.granted(g, &tab_id(open.id, &open.server.name)));
                     if let Some((agent, mode)) = granted {
                         let busy = open.exec.as_ref().and_then(|e| e.current()).map(|c| c.chars().take(40).collect::<String>());
-                        let dot = RichText::new(format!("● {agent}")).color(crate::ui::theme::Tone::Accent.color(ui.visuals()));
+                        let dot = RichText::new("●").color(crate::ui::theme::Tone::Accent.color(ui.visuals()));
                         ui.label(dot).on_hover_text(match busy {
-                            Some(command) => format!("{}: {command}", mode_label(mode)),
-                            None => mode_label(mode).to_string(),
+                            Some(command) => format!("{agent} · {}: {command}", mode_label(mode)),
+                            None => format!("{agent} · {}", mode_label(mode)),
                         });
                         if icon_button(ui, icons::LOCK, "Revoke agent access").clicked() {
                             revoke = Some(open.id);
@@ -300,7 +300,7 @@ impl SshState {
                     }
                     ui.add_space(6.0);
                 }
-                });
+                }));
             });
         });
         ui.separator();
