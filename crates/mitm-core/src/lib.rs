@@ -57,6 +57,7 @@ impl MitmCore {
         db::actor::start_rewrite_history_actor(db.clone(), rewrite_rx);
 
         let state = Arc::new(AppState::new(db.clone(), history_tx, rewrite_tx));
+        state.agent_grants.set_allowlist(agent_control::load_allowlist(&db));
 
         Ok(Self {
             state,

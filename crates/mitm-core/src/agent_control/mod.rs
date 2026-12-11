@@ -4,7 +4,7 @@
 //! agent name and a separate secret passphrase the user then hands to the agent. The agent proves
 //! itself with the passphrase on every call; the journal records the name, never the passphrase.
 //! The mode is chosen per tab: read-only (the default on first grant), ask before each command,
-//! or full.
+//! or full. In ask mode, read-only commands and the user's allowlist run at once; the rest wait for approval.
 
 mod api;
 pub mod host;
@@ -72,6 +72,17 @@ impl AuthError {
 #[derive(Default)]
 pub struct Grants {
     tabs: Mutex<HashMap<String, Grant>>,
+    allowlist: Mutex<Vec<String>>,
+}
+
+const ALLOWLIST_KEY: &str = "agent_allowlist";
+
+pub fn load_allowlist(db: &crate::db::Db) -> Vec<String> {
+    crate::db::get_preference(db, ALLOWLIST_KEY).and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default()
+}
+
+pub fn save_allowlist(db: &crate::db::Db, entries: &[String]) -> Result<(), String> {
+    crate::db::set_preference(db, ALLOWLIST_KEY, &serde_json::to_string(entries).map_err(|e| e.to_string())?)
 }
 
 impl Grants {
@@ -137,6 +148,14 @@ impl Grants {
         tabs.get(tab).map(|grant| grant.mode)
     }
 
+    pub fn allowlist(&self) -> Vec<String> {
+        self.allowlist.lock().unwrap().clone()
+    }
+
+    pub fn set_allowlist(&self, entries: Vec<String>) {
+        *self.allowlist.lock().unwrap() = entries;
+    }
+
     pub fn evaluate(&self, tab: &str, command: &str) -> Verdict {
         let command = command.trim();
         if command.is_empty() {
@@ -148,7 +167,10 @@ impl Grants {
                 Ok(()) => Verdict::Run,
                 Err(reason) => Verdict::Deny(reason),
             },
-            Some(Mode::Ask) => Verdict::Approve,
+            Some(Mode::Ask) => match readonly::check_with(command, &self.allowlist()) {
+                Ok(()) => Verdict::Run,
+                Err(_) => Verdict::Approve,
+            },
             Some(Mode::Full) => Verdict::Run,
         }
     }
@@ -287,6 +309,10 @@ mod tests {
         let grants = granted("t1");
         grants.set_mode("t1", Mode::Ask).unwrap();
         assert_eq!(grants.evaluate("t1", "systemctl restart ssh"), Verdict::Approve);
+        assert_eq!(grants.evaluate("t1", "git status"), Verdict::Run);
+        grants.set_allowlist(vec!["systemctl restart ssh".into()]);
+        assert_eq!(grants.evaluate("t1", "systemctl restart ssh"), Verdict::Run);
+        assert_eq!(grants.evaluate("t1", "systemctl restart ssh; id"), Verdict::Approve);
         grants.set_mode("t1", Mode::Full).unwrap();
         assert_eq!(grants.evaluate("t1", "systemctl restart ssh"), Verdict::Run);
     }
