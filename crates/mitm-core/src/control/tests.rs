@@ -277,16 +277,18 @@ mod agent {
     }
 
     #[tokio::test]
-    async fn ask_mode_runs_only_what_the_user_approves() {
+    async fn ask_mode_runs_read_only_at_once_and_asks_for_the_rest() {
         let (core, mut client, dir, host) = setup().await;
         core.state.agent_grants.set_mode("t1", Mode::Ask).unwrap();
-        let rejected = client.call("agent_run", run_params("uptime")).await;
+        let read = client.call("agent_run", run_params("uptime")).await;
+        assert_eq!(read["result"]["output"], "up 3 days\n");
+        let rejected = client.call("agent_run", run_params("make")).await;
         assert!(error_of(&rejected).starts_with("rejected_by_user"));
         host.approve.store(true, Ordering::Relaxed);
-        let approved = client.call("agent_run", run_params("uptime")).await;
-        assert_eq!(approved["result"]["output"], "up 3 days\n");
+        let approved = client.call("agent_run", run_params("make")).await;
+        assert_eq!(approved["result"]["exit"], 1);
         let outcomes: Vec<_> = core.state.agent_journal.recent(Some("t1"), 10).into_iter().map(|e| e.outcome).collect();
-        assert_eq!(outcomes, [Outcome::RejectedByUser, Outcome::ApprovedByUser]);
+        assert_eq!(outcomes, [Outcome::Ran, Outcome::RejectedByUser, Outcome::ApprovedByUser]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

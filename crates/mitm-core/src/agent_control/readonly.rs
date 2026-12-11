@@ -41,11 +41,24 @@ const CURL_SHORT_WRITES: &str = "oOdFTKDcJ";
 const IPTABLES_WRITES: &[&str] = &["-A", "-I", "-D", "-F", "-X", "-P", "-R", "-N", "-Z", "-E", "--append", "--insert", "--delete", "--flush"];
 
 pub fn check(command: &str) -> Result<(), String> {
+    check_with(command, &[])
+}
+
+/// An allowlisted segment is one that starts with all the words of an entry, exactly as the agent writes it (so `sudo` must be in the entry).
+pub fn check_with(command: &str, allowlist: &[String]) -> Result<(), String> {
     let segments = split(command)?;
     for tokens in &segments {
+        if allowlist.iter().any(|entry| starts_with_words(tokens, entry)) {
+            continue;
+        }
         check_segment(tokens)?;
     }
     Ok(())
+}
+
+fn starts_with_words(tokens: &[String], entry: &str) -> bool {
+    let words: Vec<&str> = entry.split_whitespace().collect();
+    !words.is_empty() && tokens.len() >= words.len() && tokens.iter().zip(&words).all(|(token, word)| token == word)
 }
 
 fn split(command: &str) -> Result<Vec<Vec<String>>, String> {
@@ -249,7 +262,7 @@ fn curl_rules(args: &[String]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::check;
+    use super::{check, check_with};
 
     #[test]
     fn plain_inspection_passes() {
@@ -342,6 +355,18 @@ mod tests {
         ] {
             assert!(check(bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn allowlisted_commands_pass_as_whole_words_but_still_cannot_chain() {
+        let allow = vec!["systemctl restart nginx".to_string(), "git pull".to_string()];
+        assert_eq!(check_with("systemctl restart nginx", &allow), Ok(()));
+        assert_eq!(check_with("git pull --ff-only | tail -3", &allow), Ok(()));
+        assert!(check_with("systemctl restart nginx2", &allow).is_err());
+        assert!(check_with("systemctl restart", &allow).is_err());
+        assert!(check_with("sudo systemctl restart nginx", &allow).is_err());
+        assert!(check_with("git pull; rm -rf /", &allow).is_err());
+        assert!(check_with("git push", &allow).is_err());
     }
 
     #[test]
