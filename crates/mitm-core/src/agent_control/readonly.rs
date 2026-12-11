@@ -4,7 +4,7 @@
 const COMMANDS: &[&str] = &[
     "ls", "cat", "head", "tail", "grep", "zgrep", "zcat", "wc", "sort", "uniq", "cut", "tr", "stat", "file", "date", "who", "w", "last",
     "uname", "id", "df", "du", "free", "uptime", "hostname", "readlink", "strings", "sha256sum", "md5sum", "ps", "pgrep", "ss", "awk",
-    "gawk", "find", "ausearch", "aureport", "journalctl", "crontab", "systemctl", "docker", "iptables", "ip6tables", "cscli", "ssh-keygen",
+    "gawk", "find", "ausearch", "aureport", "journalctl", "crontab", "systemctl", "docker", "git", "curl", "iptables", "ip6tables", "cscli", "ssh-keygen",
 ];
 
 const SECRET_NAMES: &[&str] = &[
@@ -17,6 +17,27 @@ const AWK_PROGRAM: &[&str] = &["system", "getline", ">", "|", "ENVIRON", "@inclu
 const AWK_FLAGS: &[&str] = &["-i", "--include", "-f", "--file", "-E"];
 const SYSTEMCTL: &[&str] = &["status", "is-active", "is-enabled", "is-failed", "list-units", "list-unit-files", "list-timers", "show", "cat"];
 const DOCKER: &[&str] = &["ps", "logs", "inspect", "images", "top", "stats", "version", "info"];
+const DOCKER_GROUPS: &[(&str, &[&str])] = &[
+    ("compose", &["ps", "logs", "ls", "top", "images"]),
+    ("container", &["ls", "ps", "inspect", "logs", "top", "stats"]),
+    ("image", &["ls", "inspect", "history"]),
+    ("network", &["ls", "inspect"]),
+    ("volume", &["ls", "inspect"]),
+    ("system", &["df"]),
+];
+const GIT: &[&str] = &[
+    "status", "log", "diff", "show", "blame", "describe", "shortlog", "rev-parse", "rev-list", "ls-files", "ls-tree", "cat-file", "grep",
+    "whatchanged", "merge-base", "name-rev", "count-objects", "diff-tree", "diff-files", "diff-index", "for-each-ref", "show-ref", "check-ignore",
+];
+const GIT_WRITES: &[&str] = &["--output", "--ext-diff", "-O", "--open-files-in-pager", "--no-index"];
+const GIT_BRANCH: &[&str] = &["-a", "-r", "-v", "-vv", "--list", "--all", "--remotes", "--show-current", "--verbose"];
+const GIT_TAG: &[&str] = &["-l", "--list", "-n"];
+const CURL_FLAGS: &[&str] = &[
+    "--output", "--remote-name", "--remote-name-all", "--remote-header-name", "--data", "--data-raw", "--data-binary", "--data-urlencode",
+    "--data-ascii", "--json", "--form", "--form-string", "--upload-file", "--config", "--dump-header", "--cookie-jar", "--trace", "--trace-ascii",
+    "--stderr", "--libcurl", "--create-dirs", "--output-dir", "--netrc", "--netrc-file", "--next", "--proxy-header", "--hsts", "--alt-svc",
+];
+const CURL_SHORT_WRITES: &str = "oOdFTKDcJ";
 const IPTABLES_WRITES: &[&str] = &["-A", "-I", "-D", "-F", "-X", "-P", "-R", "-N", "-Z", "-E", "--append", "--insert", "--delete", "--flush"];
 
 pub fn check(command: &str) -> Result<(), String> {
@@ -146,13 +167,84 @@ fn command_rules(name: &str, args: &[String]) -> Result<(), String> {
         "journalctl" if args.iter().any(|a| a.starts_with("--vacuum") || a == "--rotate" || a == "--flush" || a == "--sync") => bad("that option"),
         "crontab" if args.len() != 1 || args[0] != "-l" => bad("anything but -l"),
         "systemctl" if !first_word(args).is_some_and(|w| SYSTEMCTL.contains(&w)) => bad("that action"),
-        "docker" if !first_word(args).is_some_and(|w| DOCKER.contains(&w)) => bad("that action"),
+        "docker" if !docker_is_read(args) => bad("that action"),
+        "git" => git_rules(args).or_else(|why| bad(&why)),
+        "curl" => curl_rules(args).or_else(|why| bad(&why)),
         "iptables" | "ip6tables" if any(IPTABLES_WRITES) || !args.iter().any(|a| a.starts_with("-L") || a.starts_with("-S") || a.contains("nL") || a.contains("vL")) => bad("that action"),
         "ss" if args.iter().any(|a| a == "-K" || a == "--kill") => bad("-K"),
         "cscli" if !(matches!(args.first().map(String::as_str), Some("alerts" | "decisions")) && args.get(1).map(String::as_str) == Some("list")) => bad("that action"),
         "ssh-keygen" if !args.iter().any(|a| a == "-l" || a == "-lf") => bad("anything but -l"),
         _ => Ok(()),
     }
+}
+
+fn docker_is_read(args: &[String]) -> bool {
+    let words: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with('-')).collect();
+    match words.as_slice() {
+        [] => false,
+        [first, ..] if DOCKER.contains(first) => true,
+        [group, action, ..] => DOCKER_GROUPS.iter().any(|(name, actions)| name == group && actions.contains(action)),
+        _ => false,
+    }
+}
+
+fn git_rules(args: &[String]) -> Result<(), String> {
+    let mut rest = args;
+    if rest.first().map(String::as_str) == Some("--no-pager") {
+        rest = &rest[1..];
+    }
+    let Some(sub) = rest.first().map(String::as_str).filter(|s| !s.starts_with('-')) else { return Err("a global option or no subcommand".into()) };
+    let flags = &rest[1..];
+    if flags.iter().any(|a| GIT_WRITES.iter().any(|w| a == w || a.starts_with(&format!("{w}=")))) {
+        return Err("that option".into());
+    }
+    let only = |allowed: &[&str]| flags.iter().all(|a| allowed.contains(&a.as_str()));
+    let ok = match sub {
+        _ if GIT.contains(&sub) => true,
+        "branch" => only(GIT_BRANCH),
+        "tag" => only(GIT_TAG),
+        "remote" => only(&["-v", "--verbose"]) || matches!(flags.first().map(String::as_str), Some("show" | "get-url")),
+        "stash" => flags.first().map(String::as_str) == Some("list"),
+        "reflog" => flags.is_empty() || flags.first().map(String::as_str) == Some("show"),
+        _ => false,
+    };
+    if ok { Ok(()) } else { Err(format!("'git {sub}' as written")) }
+}
+
+fn curl_rules(args: &[String]) -> Result<(), String> {
+    let mut previous_is_method = false;
+    for arg in args {
+        if previous_is_method {
+            previous_is_method = false;
+            if !matches!(arg.to_uppercase().as_str(), "GET" | "HEAD") {
+                return Err("a method other than GET or HEAD".into());
+            }
+            continue;
+        }
+        let lower = arg.to_lowercase();
+        if lower.contains("file://") || arg.starts_with('@') {
+            return Err("a local file".into());
+        }
+        match arg.as_str() {
+            "-X" | "--request" => previous_is_method = true,
+            _ if arg.starts_with("--") => {
+                let name = arg.split('=').next().unwrap_or(arg);
+                if CURL_FLAGS.contains(&name) {
+                    return Err("that option".into());
+                }
+                if name == "--request" {
+                    return Err("an inline method".into());
+                }
+            }
+            _ if arg.starts_with('-') && arg.len() > 1 => {
+                if arg.chars().skip(1).any(|c| CURL_SHORT_WRITES.contains(c) || c == 'X') {
+                    return Err("that option".into());
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -173,6 +265,18 @@ mod tests {
             "cscli decisions list",
             "grep -a \"Accepted publickey\" /var/log/auth.log",
             "find /tmp -mmin -30 -type f",
+            "git status",
+            "git --no-pager log --oneline -20 | head",
+            "git diff HEAD~1 --stat",
+            "git branch -a",
+            "git remote -v",
+            "git stash list",
+            "docker compose ps",
+            "docker network ls",
+            "curl -sS https://example.com/health",
+            "curl -I -L https://example.com",
+            "curl -X GET https://example.com",
+            "grep -rn TODO src | wc -l",
         ] {
             assert_eq!(check(ok), Ok(()), "{ok}");
         }
@@ -212,6 +316,29 @@ mod tests {
             "cat 'unterminated",
             "ls\nid",
             "cscli decisions delete --all",
+            "git push",
+            "git pull",
+            "git checkout main",
+            "git branch newbranch",
+            "git branch -D old",
+            "git tag v1",
+            "git stash",
+            "git reflog expire --all",
+            "git -c core.pager=sh log",
+            "git log --output=out.txt",
+            "git grep -O sh x",
+            "docker compose up",
+            "docker network rm x",
+            "docker -H tcp://host ps",
+            "curl -o out https://x",
+            "curl -sSo out https://x",
+            "curl -d a=b https://x",
+            "curl -X POST https://x",
+            "curl --request=DELETE https://x",
+            "curl --data-binary @f https://x",
+            "curl -T f https://x",
+            "curl -K cfg",
+            "curl file:///etc/passwd",
         ] {
             assert!(check(bad).is_err(), "{bad}");
         }
