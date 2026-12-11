@@ -300,7 +300,7 @@ impl TabViewer<'_> {
                 &mut state.listener_form,
                 &state.traffic,
                 &mut state.credentials,
-                &mut state.ssh.prefs,
+                &mut state.ssh,
                 self.db,
                 cmds,
             ),

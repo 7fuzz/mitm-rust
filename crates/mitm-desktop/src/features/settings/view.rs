@@ -25,7 +25,7 @@ pub fn show(
     form: &mut ListenerForm,
     traffic: &TrafficState,
     credentials: &mut crate::features::credentials::CredentialsState,
-    ssh: &mut crate::features::ssh::SshPrefs,
+    ssh: &mut crate::features::ssh::SshState,
     db: &Db,
     cmds: &mut Commands,
 ) {
@@ -54,7 +54,7 @@ pub fn show(
             SettingsSection::Storage => super::storage::show(ui, &mut data.storage, db),
             SettingsSection::Credentials => crate::features::credentials::settings_section(ui, credentials, db),
             SettingsSection::Database => crate::features::database::show(ui, database, db),
-            SettingsSection::Ssh => crate::features::ssh::settings_section(ui, ssh),
+            SettingsSection::Ssh => crate::features::ssh::settings_section(ui, ssh, db),
         });
 }
 

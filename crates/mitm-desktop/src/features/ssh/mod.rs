@@ -1,6 +1,7 @@
 //! The SSH panel: saved servers on the left, one terminal per open session on the right. Sessions belong to
 //! `SshState`, not the dock, so switching dock tabs keeps them running.
 mod agent;
+mod allowlist;
 mod agent_dialog;
 mod agent_exec;
 mod form;
@@ -31,7 +32,7 @@ use launch::Launch;
 use run::RunPanel;
 use store::Server;
 
-pub use prefs::{settings_section, SshPrefs};
+pub use prefs::SshPrefs;
 
 struct OpenSession {
     id: u64,
@@ -78,6 +79,8 @@ pub struct SshState {
     unlocked: bool,
     pending_connect: Option<String>,
     pub prefs: SshPrefs,
+    allow_input: String,
+    allow_error: Option<String>,
 }
 
 fn tab_id(session: u64, server: &str) -> String {
@@ -106,6 +109,12 @@ pub fn poll(state: &mut SshState, ctx: &egui::Context) {
     state.tick(ctx);
     state.confirm_window(ctx);
     state.sudo_windows(ctx);
+}
+
+pub fn settings_section(ui: &mut egui::Ui, state: &mut SshState, db: &Db) {
+    prefs::settings_section(ui, &mut state.prefs);
+    ui.add_space(12.0);
+    allowlist::show(ui, state, db);
 }
 
 impl SshState {
