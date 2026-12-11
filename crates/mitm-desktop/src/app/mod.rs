@@ -35,6 +35,7 @@ use crate::ui::{shortcuts, top_bar};
 
 pub struct MitmApp {
     dock: DockState<Tab>,
+    strips: crate::ui::dock_strip::Strips,
     state: AppState,
     cmds: Commands,
     palette: PaletteState,
@@ -62,6 +63,7 @@ impl MitmApp {
         state.ssh.attach_agent(&core, ctx);
         Self {
             dock,
+            strips: Default::default(),
             state,
             cmds: Commands::default(),
             palette: PaletteState::default(),
@@ -393,7 +395,9 @@ impl eframe::App for MitmApp {
             focused: focused_tab,
             visuals: ui.visuals().clone(),
         };
+        self.strips.fit_splits(&mut self.dock);
         DockArea::new(&mut self.dock).style(crate::ui::theme::dock_style(ui.style())).show_inside(ui, &mut viewer);
+        crate::ui::dock_strip::show(ui, &mut self.dock);
         if let Some(text) = crate::widgets::template::take_decode_request() {
             self.cmds.push(AppCommand::DecodeInEncodingTool(text));
         }

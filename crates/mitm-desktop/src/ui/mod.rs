@@ -1,4 +1,5 @@
 pub mod dock;
+pub mod dock_strip;
 pub mod icons;
 pub mod palette;
 pub mod shortcuts;
