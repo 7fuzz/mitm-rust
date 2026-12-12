@@ -172,11 +172,19 @@ pub fn show(ui: &mut egui::Ui, session: &mut Session, theme: &Theme, font: &Font
                 ui.ctx().request_repaint();
             }
         }
-        let (point, side) = cell_at(pos);
         let mut term = session.term.lock().unwrap();
         if let Some(kind) = kind {
+            let anchor = if kind == SelectionType::Simple { ui.input(|i| i.pointer.press_origin()).unwrap_or(pos) } else { pos };
+            let (point, side) = cell_at(anchor);
             term.selection = Some(Selection::new(kind, point, side));
+            if kind == SelectionType::Simple {
+                let (point, side) = cell_at(pos);
+                if let Some(selection) = term.selection.as_mut() {
+                    selection.update(point, side);
+                }
+            }
         } else if response.dragged() {
+            let (point, side) = cell_at(pos);
             if let Some(selection) = term.selection.as_mut() {
                 selection.update(point, side);
             }
