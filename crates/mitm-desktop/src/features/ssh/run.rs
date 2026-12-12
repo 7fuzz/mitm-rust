@@ -12,6 +12,9 @@ use chrono::{DateTime, Datelike, Local};
 use mitm_core::agent_control::{JournalEntry, Outcome};
 use egui::{Key, Modifiers};
 
+use zeroize::Zeroize;
+
+use super::agent_exec::{asks_for_sudo_password, sudo_setup};
 use super::keyfile::create_private_dir;
 use super::launch::{self, Launch};
 
@@ -377,6 +380,24 @@ pub struct RunPanel {
     error: Option<String>,
     /// Runs whose result has been opened at least once; the rest carry a mark.
     seen: std::collections::HashSet<u64>,
+    sudo_ask: Option<SudoPrompt>,
+}
+
+struct SudoPrompt {
+    block: String,
+    password: String,
+    reveal: bool,
+    focused: bool,
+}
+
+impl Drop for SudoPrompt {
+    fn drop(&mut self) {
+        self.password.zeroize();
+    }
+}
+
+fn mentions_sudo(block: &str) -> bool {
+    block.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-')).any(|word| word == "sudo")
 }
 
 impl RunPanel {
@@ -410,6 +431,7 @@ impl RunPanel {
                     .desired_width(f32::INFINITY),
             );
         });
+        self.sudo_window(ui.ctx(), server);
         ui.separator();
         let mut reuse = None;
         let mut force = None;
@@ -460,14 +482,57 @@ impl RunPanel {
 
     fn start(&mut self, ctx: &egui::Context, server: &Server) -> Result<(), String> {
         let block = self.input.trim_end().to_string();
-        self.begin(ctx, server, block)?;
+        if mentions_sudo(&block) && !self.shell.has_sudo() {
+            self.sudo_ask = Some(SudoPrompt { block, password: String::new(), reveal: false, focused: false });
+            return Ok(());
+        }
+        self.begin(ctx, server, block, None)?;
         self.input.clear();
         Ok(())
     }
 
-    fn begin(&mut self, ctx: &egui::Context, server: &Server, block: String) -> Result<(), String> {
+    fn sudo_window(&mut self, ctx: &egui::Context, server: &Server) {
+        let Some(ask) = self.sudo_ask.as_mut() else { return };
+        let (mut submit, mut cancel) = (false, false);
+        egui::Window::new(format!("sudo password for {}", server.name)).id(egui::Id::new("run_sudo")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).collapsible(false).resizable(false).show(ctx, |ui| {
+            ui.set_max_width(480.0);
+            ui.horizontal(|ui| {
+                let edit = ui.add(egui::TextEdit::singleline(&mut ask.password).password(!ask.reveal).hint_text("sudo password"));
+                if !std::mem::replace(&mut ask.focused, true) {
+                    edit.request_focus();
+                }
+                if ui.small_button(if ask.reveal { "Hide" } else { "Show" }).clicked() {
+                    ask.reveal = !ask.reveal;
+                }
+                submit = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+            });
+            ui.horizontal(|ui| {
+                submit |= ui.add_enabled(!ask.password.is_empty(), egui::Button::new("Run")).clicked();
+                cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
+            });
+        });
+        if cancel {
+            self.sudo_ask = None;
+        } else if submit {
+            let Some(mut ask) = self.sudo_ask.take() else { return };
+            let block = std::mem::take(&mut ask.block);
+            match self.begin(ctx, server, block, Some(&ask.password)) {
+                Ok(()) => self.input.clear(),
+                Err(e) => self.error = Some(e),
+            }
+        }
+    }
+
+    fn begin(&mut self, ctx: &egui::Context, server: &Server, block: String, password: Option<&str>) -> Result<(), String> {
         let (run, events) = Run::new(self.next_serial, block.clone());
-        self.shell.submit(server, ctx, &block, events)?;
+        let payload = match password {
+            Some(password) => format!("{}\n{block}", sudo_setup(password)),
+            None => block,
+        };
+        self.shell.submit(server, ctx, &payload, events)?;
+        if password.is_some() {
+            self.shell.mark_sudo();
+        }
         self.next_serial += 1;
         self.runs.insert(0, run);
         self.runs.truncate(HISTORY);
@@ -478,6 +543,9 @@ impl RunPanel {
     pub fn tick(&mut self, server: &str, auto_copy: bool, ctx: &egui::Context) {
         for run in &mut self.runs {
             if run.poll() {
+                if run.agent.is_none() && matches!(run.status, Status::Exited(Some(code)) if code != 0) && asks_for_sudo_password(&run.output) {
+                    self.shell.forget_sudo();
+                }
                 run.finish(server, auto_copy && run.agent.is_none(), ctx);
             }
         }
@@ -650,6 +718,14 @@ mod tests {
         shell.submit(block, events).unwrap();
         wait(&mut run);
         run
+    }
+
+    #[test]
+    fn sudo_is_spotted_as_a_word_only() {
+        assert!(mentions_sudo("apt update && sudo apt upgrade"));
+        assert!(mentions_sudo("echo hi;sudo -S ls"));
+        assert!(!mentions_sudo("pseudo --help"));
+        assert!(!mentions_sudo("ls /home/sudoers_backup"));
     }
 
     fn wait(run: &mut Run) {

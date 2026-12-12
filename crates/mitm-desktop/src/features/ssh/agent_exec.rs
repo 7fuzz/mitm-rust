@@ -144,7 +144,7 @@ fn agent_result(run: &Run, timed_out: bool) -> Option<Result<RunOutput, ExecErro
     }
 }
 
-fn asks_for_sudo_password(output: &str) -> bool {
+pub(super) fn asks_for_sudo_password(output: &str) -> bool {
     ["sudo: a password is required", "sudo: a terminal is required", "incorrect password attempt", "Sorry, try again"].iter().any(|m| output.contains(m))
 }
 
