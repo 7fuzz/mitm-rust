@@ -340,7 +340,8 @@ impl SshState {
             if open.runs.open {
                 let tab = tab_id(open.id, &open.server.name);
                 let refused: Vec<_> = self.agent.as_ref().map(|a| a.journal.recent(Some(&tab), 200)).unwrap_or_default().into_iter().filter(|e| run::is_refusal(e.outcome)).collect();
-                egui::Panel::bottom("ssh_run").resizable(true).default_size(280.0).show(ui, |ui| open.runs.show(ui, &open.server, &refused));
+                let keys = self.agent.as_ref().map(|a| a.grants.key_history(&tab)).unwrap_or_default();
+                egui::Panel::bottom("ssh_run").resizable(true).default_size(280.0).show(ui, |ui| open.runs.show(ui, &open.server, &refused, &keys));
             }
             let theme = self.prefs.theme(ui.visuals().dark_mode);
             let font = egui::FontId::monospace(self.prefs.font_size);

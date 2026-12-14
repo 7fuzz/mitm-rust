@@ -9,7 +9,7 @@ use std::sync::{mpsc, Arc, Mutex};
 
 use base64::Engine;
 use chrono::{DateTime, Datelike, Local};
-use mitm_core::agent_control::{JournalEntry, Outcome};
+use mitm_core::agent_control::{JournalEntry, KeyEvent, Outcome};
 use egui::{Key, Modifiers};
 
 use zeroize::Zeroize;
@@ -370,9 +370,17 @@ fn tail(text: &str, lines: usize) -> (&str, usize) {
     (&text[start..], total)
 }
 
+#[derive(Default, Clone, Copy, PartialEq)]
+enum View {
+    #[default]
+    You,
+    Agent,
+}
+
 #[derive(Default)]
 pub struct RunPanel {
     pub open: bool,
+    view: View,
     input: String,
     runs: Vec<Run>,
     shell: SharedShell,
@@ -401,7 +409,7 @@ fn mentions_sudo(block: &str) -> bool {
 }
 
 impl RunPanel {
-    pub fn show(&mut self, ui: &mut egui::Ui, server: &Server, refused: &[JournalEntry]) {
+    pub fn show(&mut self, ui: &mut egui::Ui, server: &Server, refused: &[JournalEntry], keys: &[KeyEvent]) {
         let busy = self.runs.iter().any(Run::running);
         let input_id = ui.make_persistent_id("ssh_run_input");
         let submit = ui.memory(|m| m.has_focus(input_id)) && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
@@ -413,6 +421,13 @@ impl RunPanel {
             }
             if busy && ui.button("Stop").clicked() {
                 self.shell.kill();
+            }
+            if self.shell.has_sudo() {
+                if ui.button("Forget sudo").on_hover_text("Drop the stored sudo password from the shell").clicked() {
+                    self.shell.forget_sudo();
+                }
+            } else if ui.button("Sudo").on_hover_text("Store the sudo password in the shell; the agent's sudo uses it without seeing it").clicked() {
+                self.sudo_ask = Some(SudoPrompt { block: String::new(), password: String::new(), reveal: false, focused: false });
             }
             if self.shell.exists() && ui.button("New shell").on_hover_text("Forget functions, variables and the working directory").clicked() {
                 self.shell.kill();
@@ -433,9 +448,15 @@ impl RunPanel {
         });
         self.sudo_window(ui.ctx(), server);
         ui.separator();
+        let agent_unseen = self.runs.iter().filter(|r| r.agent.is_some() && !self.seen.contains(&r.serial)).count();
+        ui.horizontal(|ui| {
+            ui.selectable_value(&mut self.view, View::You, "You");
+            ui.selectable_value(&mut self.view, View::Agent, if agent_unseen > 0 { format!("Agent ({agent_unseen} new)") } else { "Agent".into() });
+        });
+        let agent_view = self.view == View::Agent;
         let mut reuse = None;
         let mut force = None;
-        let unseen = self.runs.iter().filter(|r| !self.seen.contains(&r.serial)).count();
+        let unseen = self.runs.iter().filter(|r| r.agent.is_some() == agent_view && !self.seen.contains(&r.serial)).count();
         ui.horizontal(|ui| {
             if icon_button(ui, icons::CARET_DOWN, "Expand all").clicked() {
                 force = Some(true);
@@ -448,14 +469,16 @@ impl RunPanel {
             }
         });
         let now = chrono::Local::now();
-        let mut items: Vec<Item> = self.runs.iter().map(Item::Run).chain(refused.iter().map(Item::Refused)).collect();
+        let shown_refusals = if agent_view { refused } else { &[] };
+        let mut items: Vec<Item> = self.runs.iter().filter(|r| r.agent.is_some() == agent_view).map(Item::Run).chain(shown_refusals.iter().map(Item::Refused)).collect();
         items.sort_by_key(|item| std::cmp::Reverse(item.at_ms()));
         let mut opened = Vec::new();
         egui::ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
             for (index, item) in items.iter().enumerate() {
                 match item {
                     Item::Run(run) => {
-                        let row = RunRow { new: !self.seen.contains(&run.serial), start_open: index == 0 && run.agent.is_none(), force, now };
+                        let key = run.agent.as_ref().and_then(|_| key_at(keys, run.at_ms));
+                        let row = RunRow { new: !self.seen.contains(&run.serial), start_open: index == 0 && run.agent.is_none(), force, now, key };
                         let shown = run_view(ui, run, &row);
                         if shown.reuse {
                             reuse = Some(run.block.clone());
@@ -464,7 +487,7 @@ impl RunPanel {
                             opened.push(run.serial);
                         }
                     }
-                    Item::Refused(entry) => refused_view(ui, entry, now),
+                    Item::Refused(entry) => refused_view(ui, entry, now, key_at(keys, entry.at_ms).filter(|_| entry.outcome != Outcome::BadPassphrase)),
                 }
             }
         });
@@ -507,7 +530,8 @@ impl RunPanel {
                 submit = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
             });
             ui.horizontal(|ui| {
-                submit |= ui.add_enabled(!ask.password.is_empty(), egui::Button::new("Run")).clicked();
+                let action = if ask.block.is_empty() { "Store" } else { "Run" };
+                submit |= ui.add_enabled(!ask.password.is_empty(), egui::Button::new(action)).clicked();
                 cancel = ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(Key::Escape));
             });
         });
@@ -516,11 +540,25 @@ impl RunPanel {
         } else if submit {
             let Some(mut ask) = self.sudo_ask.take() else { return };
             let block = std::mem::take(&mut ask.block);
+            if block.is_empty() {
+                if let Err(e) = self.store_sudo(ctx, server, &ask.password) {
+                    self.error = Some(e);
+                }
+                return;
+            }
             match self.begin(ctx, server, block, Some(&ask.password)) {
                 Ok(()) => self.input.clear(),
                 Err(e) => self.error = Some(e),
             }
         }
+    }
+
+    fn store_sudo(&mut self, ctx: &egui::Context, server: &Server, password: &str) -> Result<(), String> {
+        let (events, _unused) = mpsc::channel();
+        self.shell.submit(server, ctx, &sudo_setup(password), events)?;
+        self.shell.mark_sudo();
+        self.error = None;
+        Ok(())
     }
 
     fn begin(&mut self, ctx: &egui::Context, server: &Server, block: String, password: Option<&str>) -> Result<(), String> {
@@ -584,7 +622,7 @@ pub fn is_refusal(outcome: Outcome) -> bool {
     matches!(outcome, Outcome::RejectedByUser | Outcome::BlockedByMode | Outcome::NotGranted | Outcome::BadPassphrase)
 }
 
-fn refused_view(ui: &mut egui::Ui, entry: &JournalEntry, now: DateTime<Local>) {
+fn refused_view(ui: &mut egui::Ui, entry: &JournalEntry, now: DateTime<Local>, key: Option<&str>) {
     let label = match entry.outcome {
         Outcome::RejectedByUser => "rejected",
         Outcome::BlockedByMode => "blocked",
@@ -595,6 +633,9 @@ fn refused_view(ui: &mut egui::Ui, entry: &JournalEntry, now: DateTime<Local>) {
     ui.horizontal(|ui| {
         ui.weak(when_label(at_local(entry.at_ms), now));
         ui.colored_label(Tone::Danger.color(ui.visuals()), format!("{} · {label}", entry.agent));
+        if let Some(key) = key {
+            ui.weak(egui::RichText::new(key).monospace()).on_hover_text("The passphrase this call used");
+        }
         ui.label(egui::RichText::new(first_line).monospace()).on_hover_text(if entry.detail.is_empty() { entry.command.clone() } else { format!("{}\n{}", entry.command, entry.detail) });
         if ui.small_button("Copy command").clicked() {
             ui.ctx().copy_text(entry.command.clone());
@@ -602,8 +643,14 @@ fn refused_view(ui: &mut egui::Ui, entry: &JournalEntry, now: DateTime<Local>) {
     });
 }
 
-struct RunRow {
+/// The passphrase that was valid when a call started, which is the one that call used.
+fn key_at(keys: &[KeyEvent], at_ms: i64) -> Option<&str> {
+    keys.iter().rev().find(|key| key.at_ms <= at_ms).map(|key| key.passphrase.as_str())
+}
+
+struct RunRow<'a> {
     new: bool,
+    key: Option<&'a str>,
     start_open: bool,
     force: Option<bool>,
     now: DateTime<Local>,
@@ -647,7 +694,7 @@ fn status_tone(status: &Status) -> Tone {
     }
 }
 
-fn header_text(ui: &egui::Ui, run: &Run, row: &RunRow) -> egui::text::LayoutJob {
+fn header_text(ui: &egui::Ui, run: &Run, row: &RunRow<'_>) -> egui::text::LayoutJob {
     let visuals = ui.visuals();
     let (body, mono) = (egui::TextStyle::Body.resolve(ui.style()), egui::TextStyle::Monospace.resolve(ui.style()));
     let mut job = egui::text::LayoutJob::default();
@@ -657,6 +704,9 @@ fn header_text(ui: &egui::Ui, run: &Run, row: &RunRow) -> egui::text::LayoutJob 
     }
     part(format!("{}  ", when_label(at_local(run.at_ms), row.now)), &body, visuals.weak_text_color());
     part(format!("{}  ", run.agent.as_deref().unwrap_or("you")), &body, if run.agent.is_some() { Tone::Accent.color(visuals) } else { visuals.weak_text_color() });
+    if let Some(key) = row.key {
+        part(format!("{key}  "), &mono, visuals.weak_text_color());
+    }
     let status = match &run.status {
         Status::Running => "running".to_string(),
         Status::Exited(Some(code)) => format!("exit {code}"),
@@ -672,7 +722,7 @@ fn header_text(ui: &egui::Ui, run: &Run, row: &RunRow) -> egui::text::LayoutJob 
     job
 }
 
-fn run_view(ui: &mut egui::Ui, run: &Run, row: &RunRow) -> RowResult {
+fn run_view(ui: &mut egui::Ui, run: &Run, row: &RunRow<'_>) -> RowResult {
     let mut reuse = false;
     let header = egui::CollapsingHeader::new(header_text(ui, run, row)).id_salt(run.serial).default_open(row.start_open).open(row.force).show(ui, |ui| {
         ui.horizontal(|ui| {
@@ -842,7 +892,7 @@ mod tests {
             panel.runs.insert(0, run);
         }
         let ctx = egui::Context::default();
-        let mut frame = || ctx.run_ui(egui::RawInput::default(), |ui| panel.show(ui, &Server::default(), &[])).textures_delta.clear();
+        let mut frame = || ctx.run_ui(egui::RawInput::default(), |ui| panel.show(ui, &Server::default(), &[], &[])).textures_delta.clear();
         frame();
         frame();
         assert_eq!(panel.seen, std::collections::HashSet::from([2]));
