@@ -55,6 +55,7 @@ struct Grant {
     passphrase: Zeroizing<String>,
     /// The passphrase just replaced by a rotation; refused, but an agent that fired two calls at once is not punished for it.
     previous: Option<Zeroizing<String>>,
+    rotating: bool,
     wrong: u8,
 }
 
@@ -123,7 +124,7 @@ impl Grants {
         let mut tabs = self.tabs.lock().unwrap();
         let mode = tabs.get(tab).map_or(Mode::ReadOnly, |grant| grant.mode);
         self.log_key(tab, agent, passphrase, "");
-        tabs.insert(tab.to_string(), Grant { mode, until, agent: agent.to_string(), passphrase: Zeroizing::new(passphrase.to_string()), previous: None, wrong: 0 });
+        tabs.insert(tab.to_string(), Grant { mode, until, agent: agent.to_string(), passphrase: Zeroizing::new(passphrase.to_string()), previous: None, rotating: true, wrong: 0 });
         Ok(())
     }
 
@@ -154,7 +155,7 @@ impl Grants {
     /// (two calls ran at once), the current passphrase is returned instead, so both calls hand the agent the same one.
     pub fn rotate(&self, tab: &str, used: &str, command: &str) -> Option<String> {
         let mut tabs = self.tabs.lock().unwrap();
-        let grant = tabs.get_mut(tab)?;
+        let grant = tabs.get_mut(tab).filter(|grant| grant.rotating)?;
         if !same(grant.passphrase.as_bytes(), used.trim().as_bytes()) {
             return Some(grant.passphrase.to_string());
         }
@@ -183,6 +184,13 @@ impl Grants {
     /// Oldest first. Only the last one can still work, and only while the tab is granted.
     pub fn key_history(&self, tab: &str) -> Vec<KeyEvent> {
         self.keys.lock().unwrap().get(tab).cloned().unwrap_or_default()
+    }
+
+    /// A grant rotates by default; a fixed one keeps the passphrase the user chose.
+    pub fn set_rotating(&self, tab: &str, rotating: bool) {
+        if let Some(grant) = self.tabs.lock().unwrap().get_mut(tab) {
+            grant.rotating = rotating;
+        }
     }
 
     pub fn set_mode(&self, tab: &str, mode: Mode) -> Result<(), String> {
@@ -363,6 +371,23 @@ mod tests {
         assert!(grants.key_history("t2").is_empty());
         assert_eq!(grants.current_passphrase("t1"), Some(next));
         assert_eq!(grants.current_passphrase("t2"), None);
+    }
+
+    #[test]
+    fn a_fixed_grant_never_rotates() {
+        let grants = granted("t1");
+        grants.set_rotating("t1", false);
+        assert_eq!(grants.rotate("t1", PHRASE, "ls"), None);
+        assert_eq!(grants.authenticate("t1", PHRASE), Ok(NAME.to_string()));
+        assert_eq!(grants.key_history("t1").len(), 1);
+    }
+
+    #[test]
+    fn granting_again_goes_back_to_rotating() {
+        let grants = granted("t1");
+        grants.set_rotating("t1", false);
+        grants.allow("t1", NAME, PHRASE, None).unwrap();
+        assert!(grants.rotate("t1", PHRASE, "ls").is_some());
     }
 
     #[test]
