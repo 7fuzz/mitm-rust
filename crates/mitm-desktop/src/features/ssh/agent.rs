@@ -44,6 +44,7 @@ pub struct AgentUi {
     expiry: Expiry,
     /// The passphrase shown is always the grant's current one, since it changes after every command the agent runs.
     shows_key: bool,
+    fixed_key: bool,
     agent: Option<String>,
     confirm_full: bool,
     error: Option<String>,
@@ -79,6 +80,7 @@ impl AgentUi {
     fn enable(&mut self, grants: &Grants, tab: &str) {
         match grants.allow(tab, &self.name, &self.passphrase, self.expiry.ttl()) {
             Ok(()) => {
+                grants.set_rotating(tab, !self.fixed_key);
                 self.agent = Some(self.name.trim().to_string());
                 self.shows_key = true;
                 self.passphrase.clear();
@@ -132,6 +134,10 @@ impl AgentUi {
                 self.reveal = true;
             }
         });
+        let mut rotate = !self.fixed_key;
+        if ui.checkbox(&mut rotate, "New passphrase after every command").changed() {
+            self.fixed_key = !rotate;
+        }
         egui::ComboBox::from_id_salt("agent_expiry").selected_text(self.expiry.label()).show_ui(ui, |ui| {
             for expiry in [Expiry::HalfHour, Expiry::TwoHours, Expiry::WhileOpen] {
                 ui.selectable_value(&mut self.expiry, expiry, expiry.label());
@@ -209,6 +215,15 @@ mod tests {
         ui.enable(&grants, TAB);
         let next = grants.rotate(TAB, "orchid-falcon-7", "ls").unwrap();
         assert_eq!(grants.current_passphrase(TAB), Some(next));
+    }
+
+    #[test]
+    fn a_fixed_key_keeps_the_passphrase_the_user_chose() {
+        let grants = Grants::default();
+        let mut ui = AgentUi { fixed_key: true, ..filled("claude-code", "orchid-falcon-7") };
+        ui.enable(&grants, TAB);
+        assert_eq!(grants.rotate(TAB, "orchid-falcon-7", "ls"), None);
+        assert_eq!(grants.current_passphrase(TAB).as_deref(), Some("orchid-falcon-7"));
     }
 
     #[test]
