@@ -134,3 +134,11 @@ fn the_passphrase_never_shows_up_in_any_output() {
     assert!(!reply.to_string().contains(PHRASE));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn ssh_run_hands_the_next_passphrase_to_the_agent() {
+    let (server, _handle, dir) = fake_app(json!({ "result": { "agent": "a", "mode": "full", "output": "ok", "exit": 0, "truncated": false, "next_passphrase": "aaaa-bbbb" } }));
+    let result = call(&server, "ssh_run", json!({ "tab": "t1", "passphrase": PHRASE, "command": "ls" }));
+    assert!(text_of(&result).contains("next passphrase for this tab: aaaa-bbbb"));
+    let _ = std::fs::remove_dir_all(dir);
+}

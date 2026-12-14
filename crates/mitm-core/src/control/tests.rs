@@ -220,6 +220,14 @@ mod agent {
         json!({ "tab": "t1", "passphrase": PHRASE, "command": command })
     }
 
+    fn run_with(passphrase: &str, command: &str) -> Value {
+        json!({ "tab": "t1", "passphrase": passphrase, "command": command })
+    }
+
+    fn next_of(reply: &Value) -> String {
+        reply["result"]["next_passphrase"].as_str().unwrap_or_else(|| panic!("no next passphrase in {reply}")).to_string()
+    }
+
     fn error_of(reply: &Value) -> &str {
         reply["error"].as_str().unwrap_or_else(|| panic!("expected an error, got {reply}"))
     }
@@ -268,8 +276,9 @@ mod agent {
     async fn read_only_runs_a_listing_and_blocks_a_write() {
         let (core, mut client, dir, _host) = setup().await;
         let ok = client.call("agent_run", run_params("uptime")).await;
-        assert_eq!(ok["result"], json!({ "agent": "claude-code", "mode": "read_only", "output": "up 3 days\n", "exit": 0, "truncated": false }));
-        let blocked = client.call("agent_run", run_params("rm -rf /tmp/x")).await;
+        let next = next_of(&ok);
+        assert_eq!(ok["result"], json!({ "agent": "claude-code", "mode": "read_only", "output": "up 3 days\n", "exit": 0, "truncated": false, "next_passphrase": next }));
+        let blocked = client.call("agent_run", run_with(&next, "rm -rf /tmp/x")).await;
         assert!(error_of(&blocked).starts_with("blocked"));
         let outcomes: Vec<_> = core.state.agent_journal.recent(Some("t1"), 10).into_iter().map(|e| e.outcome).collect();
         assert_eq!(outcomes, [Outcome::Ran, Outcome::BlockedByMode]);
@@ -282,13 +291,23 @@ mod agent {
         core.state.agent_grants.set_mode("t1", Mode::Ask).unwrap();
         let read = client.call("agent_run", run_params("uptime")).await;
         assert_eq!(read["result"]["output"], "up 3 days\n");
-        let rejected = client.call("agent_run", run_params("make")).await;
+        let next = next_of(&read);
+        let rejected = client.call("agent_run", run_with(&next, "make")).await;
         assert!(error_of(&rejected).starts_with("rejected_by_user"));
         host.approve.store(true, Ordering::Relaxed);
-        let approved = client.call("agent_run", run_params("make")).await;
+        let approved = client.call("agent_run", run_with(&next, "make")).await;
         assert_eq!(approved["result"]["exit"], 1);
         let outcomes: Vec<_> = core.state.agent_journal.recent(Some("t1"), 10).into_iter().map(|e| e.outcome).collect();
         assert_eq!(outcomes, [Outcome::Ran, Outcome::RejectedByUser, Outcome::ApprovedByUser]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_used_passphrase_stops_working() {
+        let (_core, mut client, dir, _host) = setup().await;
+        let first = client.call("agent_run", run_params("uptime")).await;
+        assert!(error_of(&client.call("agent_run", run_params("uptime")).await).starts_with("wrong_passphrase"));
+        assert!(client.call("agent_run", run_with(&next_of(&first), "uptime")).await["result"].is_object());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -316,15 +335,16 @@ mod agent {
     #[tokio::test]
     async fn history_needs_the_passphrase_and_lists_that_tab_only() {
         let (core, mut client, dir, _host) = setup().await;
-        client.call("agent_run", run_params("uptime")).await;
-        client.call("agent_run", run_params("rm x")).await;
+        let next = next_of(&client.call("agent_run", run_params("uptime")).await);
+        client.call("agent_run", run_with(&next, "rm x")).await;
         core.state.agent_grants.allow("t2", "other", "another-phrase", None).unwrap();
         client.call("agent_run", json!({ "tab": "t2", "passphrase": "another-phrase", "command": "uptime" })).await;
 
-        let reply = client.call("agent_history", json!({ "tab": "t1", "passphrase": PHRASE })).await;
+        let reply = client.call("agent_history", json!({ "tab": "t1", "passphrase": next })).await;
         let commands: Vec<_> = reply["result"].as_array().unwrap().iter().map(|e| e["command"].as_str().unwrap()).collect();
         assert_eq!(commands, ["uptime", "rm x"]);
         assert!(!reply.to_string().contains(PHRASE));
+        assert!(error_of(&client.call("agent_history", json!({ "tab": "t1", "passphrase": PHRASE })).await).starts_with("wrong_passphrase"));
         assert!(error_of(&client.call("agent_history", json!({ "tab": "t1", "passphrase": "guess-guess" })).await).starts_with("wrong_passphrase"));
         let _ = std::fs::remove_dir_all(&dir);
     }

@@ -1,7 +1,8 @@
 use serde_json::{json, Value};
 
 const ACCESS_NOTE: &str = "A tab only works after the user enabled it in the mitm app and gave you its passphrase. \
-If a call is refused, tell the user instead of trying another way in.";
+If a call is refused, tell the user instead of trying another way in. \
+The passphrase changes after every command that runs: use the 'next passphrase' from the last result for the next call.";
 
 pub fn definitions() -> Value {
     json!([
@@ -96,6 +97,9 @@ pub fn render(tool: &str, result: &Value) -> String {
                 text.push_str(", output truncated");
             }
             text.push(']');
+            if let Some(next) = result["next_passphrase"].as_str() {
+                text.push_str(&format!("\n[next passphrase for this tab: {next} - the previous one no longer works]"));
+            }
             text
         }
         _ => serde_json::to_string_pretty(result).unwrap_or_default(),
