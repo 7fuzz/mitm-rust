@@ -2,7 +2,7 @@ use serde_json::{json, Value};
 
 const ACCESS_NOTE: &str = "A tab only works after the user enabled it in the mitm app and gave you its passphrase. \
 If a call is refused, tell the user instead of trying another way in. \
-The passphrase changes after every command that runs: use the 'next passphrase' from the last result for the next call.";
+When a result ends with a 'next passphrase', the old one no longer works: use the new one for the next call. Otherwise keep using the same passphrase.";
 
 pub fn definitions() -> Value {
     json!([
