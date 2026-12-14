@@ -4,7 +4,7 @@
 use std::collections::HashMap;
 
 use eframe::egui::{self, epaint::TextShape, vec2, Align2, FontId, Rect, Sense, Stroke};
-use egui_dock::{DockState, Node, NodeIndex, NodePath, TabIndex};
+use egui_dock::{DockState, Node, NodePath, TabIndex};
 
 use super::dock::Tab;
 use super::theme::Palette;
@@ -117,6 +117,7 @@ fn expand(dock: &mut DockState<Tab>, path: NodePath, tab: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use egui_dock::NodeIndex;
     use egui_dock::Split;
 
     fn side_by_side() -> (DockState<Tab>, NodePath) {
