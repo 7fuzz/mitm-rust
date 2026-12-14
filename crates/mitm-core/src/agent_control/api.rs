@@ -132,7 +132,7 @@ pub async fn run(core: &MitmCore, params: &Value) -> Result<Value, String> {
             let outcome = if approved { Outcome::ApprovedByUser } else { Outcome::Ran };
             let (output, cut) = capped(out.text);
             record(core, tab, &agent, mode, command, outcome, "", output.len());
-            let next_passphrase = core.state.agent_grants.rotate(tab, text(params, "passphrase")?);
+            let next_passphrase = core.state.agent_grants.rotate(tab, text(params, "passphrase")?, command);
             Ok(json!({ "agent": agent, "mode": mode, "output": output, "exit": out.exit, "truncated": out.truncated || cut, "next_passphrase": next_passphrase }))
         }
         Err(error) => {
