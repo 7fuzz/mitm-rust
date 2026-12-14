@@ -76,9 +76,22 @@ impl AuthError {
     }
 }
 
+/// One passphrase a tab has had. Kept apart from the journal so that `ssh_history` can never hand it to an agent.
+#[derive(Clone)]
+pub struct KeyEvent {
+    pub at_ms: i64,
+    pub agent: String,
+    pub passphrase: String,
+    /// The command whose run replaced the previous passphrase; empty for the one the user issued.
+    pub after: String,
+}
+
+const KEY_HISTORY_LIMIT: usize = 100;
+
 #[derive(Default)]
 pub struct Grants {
     tabs: Mutex<HashMap<String, Grant>>,
+    keys: Mutex<HashMap<String, Vec<KeyEvent>>>,
     allowlist: Mutex<Vec<String>>,
 }
 
@@ -109,6 +122,7 @@ impl Grants {
         let until = ttl.map(|ttl| Instant::now() + ttl);
         let mut tabs = self.tabs.lock().unwrap();
         let mode = tabs.get(tab).map_or(Mode::ReadOnly, |grant| grant.mode);
+        self.log_key(tab, agent, passphrase, "");
         tabs.insert(tab.to_string(), Grant { mode, until, agent: agent.to_string(), passphrase: Zeroizing::new(passphrase.to_string()), previous: None, wrong: 0 });
         Ok(())
     }
@@ -138,16 +152,37 @@ impl Grants {
 
     /// Replaces the passphrase `used` so it stops working and returns the new one. When another call already rotated it
     /// (two calls ran at once), the current passphrase is returned instead, so both calls hand the agent the same one.
-    pub fn rotate(&self, tab: &str, used: &str) -> Option<String> {
+    pub fn rotate(&self, tab: &str, used: &str, command: &str) -> Option<String> {
         let mut tabs = self.tabs.lock().unwrap();
         let grant = tabs.get_mut(tab)?;
         if !same(grant.passphrase.as_bytes(), used.trim().as_bytes()) {
             return Some(grant.passphrase.to_string());
         }
         let next = fresh_passphrase();
+        self.log_key(tab, &grant.agent, &next, command);
         grant.previous = Some(std::mem::replace(&mut grant.passphrase, Zeroizing::new(next.clone())));
         grant.wrong = 0;
         Some(next)
+    }
+
+    fn log_key(&self, tab: &str, agent: &str, passphrase: &str, after: &str) {
+        let mut keys = self.keys.lock().unwrap();
+        let log = keys.entry(tab.to_string()).or_default();
+        log.push(KeyEvent { at_ms: chrono::Utc::now().timestamp_millis(), agent: agent.to_string(), passphrase: passphrase.to_string(), after: after.to_string() });
+        if log.len() > KEY_HISTORY_LIMIT {
+            log.remove(0);
+        }
+    }
+
+    /// What the agent must send now; None once the grant is gone or has expired.
+    pub fn current_passphrase(&self, tab: &str) -> Option<String> {
+        self.mode(tab)?;
+        self.tabs.lock().unwrap().get(tab).map(|grant| grant.passphrase.to_string())
+    }
+
+    /// Oldest first. Only the last one can still work, and only while the tab is granted.
+    pub fn key_history(&self, tab: &str) -> Vec<KeyEvent> {
+        self.keys.lock().unwrap().get(tab).cloned().unwrap_or_default()
     }
 
     pub fn set_mode(&self, tab: &str, mode: Mode) -> Result<(), String> {
@@ -310,25 +345,38 @@ mod tests {
     #[test]
     fn rotating_invalidates_the_previous_passphrase() {
         let grants = granted("t1");
-        let next = grants.rotate("t1", PHRASE).unwrap();
+        let next = grants.rotate("t1", PHRASE, "ls").unwrap();
         assert_ne!(next, PHRASE);
         assert_eq!(grants.authenticate("t1", PHRASE), Err(AuthError::WrongPassphrase));
         assert_eq!(grants.authenticate("t1", &next), Ok(NAME.to_string()));
-        assert_eq!(grants.rotate("nope", PHRASE), None);
+        assert_eq!(grants.rotate("nope", PHRASE, "ls"), None);
+    }
+
+    #[test]
+    fn the_key_history_lists_what_was_issued_then_each_rotation_with_its_command() {
+        let grants = granted("t1");
+        let next = grants.rotate("t1", PHRASE, "uptime").unwrap();
+        grants.rotate("t1", PHRASE, "ignored: already rotated");
+        let log = grants.key_history("t1");
+        let seen: Vec<_> = log.iter().map(|k| (k.passphrase.as_str(), k.after.as_str())).collect();
+        assert_eq!(seen, [(PHRASE, ""), (next.as_str(), "uptime")]);
+        assert!(grants.key_history("t2").is_empty());
+        assert_eq!(grants.current_passphrase("t1"), Some(next));
+        assert_eq!(grants.current_passphrase("t2"), None);
     }
 
     #[test]
     fn two_calls_that_ran_at_once_get_the_same_next_passphrase() {
         let grants = granted("t1");
-        let first = grants.rotate("t1", PHRASE).unwrap();
-        assert_eq!(grants.rotate("t1", PHRASE), Some(first.clone()));
+        let first = grants.rotate("t1", PHRASE, "ls").unwrap();
+        assert_eq!(grants.rotate("t1", PHRASE, "ls"), Some(first.clone()));
         assert_eq!(grants.authenticate("t1", &first), Ok(NAME.to_string()));
     }
 
     #[test]
     fn retrying_the_replaced_passphrase_never_locks_the_tab() {
         let grants = granted("t1");
-        let next = grants.rotate("t1", PHRASE).unwrap();
+        let next = grants.rotate("t1", PHRASE, "ls").unwrap();
         for _ in 0..10 {
             assert_eq!(grants.authenticate("t1", PHRASE), Err(AuthError::WrongPassphrase));
         }
