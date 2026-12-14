@@ -42,8 +42,8 @@ pub struct AgentUi {
     passphrase: String,
     reveal: bool,
     expiry: Expiry,
-    /// Shown once after enabling so the user can hand it to the agent; never kept past the window.
-    issued: Option<String>,
+    /// The passphrase shown is always the grant's current one, since it changes after every command the agent runs.
+    shows_key: bool,
     agent: Option<String>,
     confirm_full: bool,
     error: Option<String>,
@@ -69,7 +69,7 @@ impl AgentUi {
             (Some(mode), Some(agent)) => Some((agent.clone(), mode)),
             _ => {
                 self.agent = None;
-                self.issued = None;
+                self.shows_key = false;
                 self.confirm_full = false;
                 None
             }
@@ -80,7 +80,7 @@ impl AgentUi {
         match grants.allow(tab, &self.name, &self.passphrase, self.expiry.ttl()) {
             Ok(()) => {
                 self.agent = Some(self.name.trim().to_string());
-                self.issued = Some(self.passphrase.trim().to_string());
+                self.shows_key = true;
                 self.passphrase.clear();
                 self.reveal = false;
                 self.error = None;
@@ -148,14 +148,14 @@ impl AgentUi {
 
     fn granted_view(&mut self, ui: &mut egui::Ui, grants: &Grants, tab: &str, agent: &str, mode: Mode) {
         ui.label(RichText::new(agent).strong());
-        if let Some(passphrase) = self.issued.clone() {
+        if let Some(passphrase) = grants.current_passphrase(tab).filter(|_| self.shows_key) {
             ui.horizontal(|ui| {
                 ui.add(egui::Label::new(RichText::new(&passphrase).monospace()).selectable(true));
                 if icon_button(ui, icons::COPY, "Copy").clicked() {
                     ui.ctx().copy_text(passphrase);
                 }
-                if icon_button(ui, icons::EYE_SLASH, "Hide for good").clicked() {
-                    self.issued = None;
+                if icon_button(ui, icons::EYE_SLASH, "Hide").clicked() {
+                    self.shows_key = false;
                 }
             });
         }
@@ -191,14 +191,24 @@ mod tests {
     }
 
     #[test]
-    fn enabling_grants_read_only_and_reveals_the_passphrase_once() {
+    fn enabling_grants_read_only_and_reveals_the_passphrase() {
         let grants = Grants::default();
         let mut ui = filled(" claude-code ", " orchid-falcon-7 ");
         ui.enable(&grants, TAB);
         assert_eq!(ui.granted(&grants, TAB), Some(("claude-code".to_string(), Mode::ReadOnly)));
-        assert_eq!(ui.issued.as_deref(), Some("orchid-falcon-7"));
+        assert!(ui.shows_key);
+        assert_eq!(grants.current_passphrase(TAB).as_deref(), Some("orchid-falcon-7"));
         assert!(ui.passphrase.is_empty());
         assert_eq!(grants.authenticate(TAB, "orchid-falcon-7"), Ok("claude-code".to_string()));
+    }
+
+    #[test]
+    fn the_passphrase_shown_follows_each_rotation() {
+        let grants = Grants::default();
+        let mut ui = filled("claude-code", "orchid-falcon-7");
+        ui.enable(&grants, TAB);
+        let next = grants.rotate(TAB, "orchid-falcon-7", "ls").unwrap();
+        assert_eq!(grants.current_passphrase(TAB), Some(next));
     }
 
     #[test]
@@ -232,7 +242,7 @@ mod tests {
         ui.enable(&grants, TAB);
         grants.revoke(TAB);
         assert_eq!(ui.granted(&grants, TAB), None);
-        assert!(ui.issued.is_none() && ui.agent.is_none());
+        assert!(!ui.shows_key && ui.agent.is_none());
     }
 
     #[test]
