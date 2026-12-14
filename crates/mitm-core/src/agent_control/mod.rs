@@ -39,6 +39,11 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0u8, |diff, (x, y)| diff | (x ^ y)) == 0
 }
 
+fn fresh_passphrase() -> String {
+    let raw = uuid::Uuid::new_v4().simple().to_string();
+    raw.as_bytes().chunks(8).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join("-")
+}
+
 const MIN_PASSPHRASE: usize = 8;
 const MAX_NAME: usize = 40;
 const MAX_WRONG_PASSPHRASES: u8 = 5;
@@ -48,6 +53,8 @@ struct Grant {
     until: Option<Instant>,
     agent: String,
     passphrase: Zeroizing<String>,
+    /// The passphrase just replaced by a rotation; refused, but an agent that fired two calls at once is not punished for it.
+    previous: Option<Zeroizing<String>>,
     wrong: u8,
 }
 
@@ -102,7 +109,7 @@ impl Grants {
         let until = ttl.map(|ttl| Instant::now() + ttl);
         let mut tabs = self.tabs.lock().unwrap();
         let mode = tabs.get(tab).map_or(Mode::ReadOnly, |grant| grant.mode);
-        tabs.insert(tab.to_string(), Grant { mode, until, agent: agent.to_string(), passphrase: Zeroizing::new(passphrase.to_string()), wrong: 0 });
+        tabs.insert(tab.to_string(), Grant { mode, until, agent: agent.to_string(), passphrase: Zeroizing::new(passphrase.to_string()), previous: None, wrong: 0 });
         Ok(())
     }
 
@@ -118,12 +125,29 @@ impl Grants {
             grant.wrong = 0;
             return Ok(grant.agent.clone());
         }
+        if grant.previous.as_ref().is_some_and(|previous| same(previous.as_bytes(), passphrase.trim().as_bytes())) {
+            return Err(AuthError::WrongPassphrase);
+        }
         grant.wrong += 1;
         if grant.wrong >= MAX_WRONG_PASSPHRASES {
             tabs.remove(tab);
             return Err(AuthError::Locked);
         }
         Err(AuthError::WrongPassphrase)
+    }
+
+    /// Replaces the passphrase `used` so it stops working and returns the new one. When another call already rotated it
+    /// (two calls ran at once), the current passphrase is returned instead, so both calls hand the agent the same one.
+    pub fn rotate(&self, tab: &str, used: &str) -> Option<String> {
+        let mut tabs = self.tabs.lock().unwrap();
+        let grant = tabs.get_mut(tab)?;
+        if !same(grant.passphrase.as_bytes(), used.trim().as_bytes()) {
+            return Some(grant.passphrase.to_string());
+        }
+        let next = fresh_passphrase();
+        grant.previous = Some(std::mem::replace(&mut grant.passphrase, Zeroizing::new(next.clone())));
+        grant.wrong = 0;
+        Some(next)
     }
 
     pub fn set_mode(&self, tab: &str, mode: Mode) -> Result<(), String> {
@@ -281,6 +305,34 @@ mod tests {
         assert_eq!(grants.authenticate("t1", "guess-guess"), Err(AuthError::Locked));
         assert_eq!(grants.mode("t1"), None);
         assert_eq!(grants.authenticate("t1", PHRASE), Err(AuthError::NotGranted));
+    }
+
+    #[test]
+    fn rotating_invalidates_the_previous_passphrase() {
+        let grants = granted("t1");
+        let next = grants.rotate("t1", PHRASE).unwrap();
+        assert_ne!(next, PHRASE);
+        assert_eq!(grants.authenticate("t1", PHRASE), Err(AuthError::WrongPassphrase));
+        assert_eq!(grants.authenticate("t1", &next), Ok(NAME.to_string()));
+        assert_eq!(grants.rotate("nope", PHRASE), None);
+    }
+
+    #[test]
+    fn two_calls_that_ran_at_once_get_the_same_next_passphrase() {
+        let grants = granted("t1");
+        let first = grants.rotate("t1", PHRASE).unwrap();
+        assert_eq!(grants.rotate("t1", PHRASE), Some(first.clone()));
+        assert_eq!(grants.authenticate("t1", &first), Ok(NAME.to_string()));
+    }
+
+    #[test]
+    fn retrying_the_replaced_passphrase_never_locks_the_tab() {
+        let grants = granted("t1");
+        let next = grants.rotate("t1", PHRASE).unwrap();
+        for _ in 0..10 {
+            assert_eq!(grants.authenticate("t1", PHRASE), Err(AuthError::WrongPassphrase));
+        }
+        assert!(grants.authenticate("t1", &next).is_ok());
     }
 
     #[test]
