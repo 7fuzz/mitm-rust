@@ -123,11 +123,13 @@ fn wait_for(mut run: Run, shell: &SharedShell, timeout: Duration) -> (Run, bool)
 }
 
 /// Makes `sudo` in the remote shell read the password from a shell variable, so it never appears in a command line,
-/// the history or the output. A leading `-n` is dropped because it would forbid reading it.
+/// the history or the output. A leading `-n` is dropped because it would forbid reading it. Both are exported so a
+/// `bash -c '... sudo ...'` the agent starts inherits them; that also puts the password in the environment of the
+/// commands run from this shell, until it is forgotten.
 pub(super) fn sudo_setup(password: &str) -> String {
     let quoted = password.replace('\'', "'\\''");
     format!(
-        "__mitm_sudo_pw='{quoted}'\nsudo() {{ if [ \"$1\" = -n ]; then shift; fi; printf '%s\\n' \"$__mitm_sudo_pw\" | command sudo -S -p '' \"$@\"; }}"
+        "__mitm_sudo_pw='{quoted}'\nsudo() {{ if [ \"$1\" = -n ]; then shift; fi; printf '%s\\n' \"$__mitm_sudo_pw\" | command sudo -S -p '' \"$@\"; }}\nexport __mitm_sudo_pw\nexport -f sudo"
     )
 }
 
