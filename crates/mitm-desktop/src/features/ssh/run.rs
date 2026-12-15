@@ -903,7 +903,7 @@ mod tests {
             panel.runs.insert(0, run);
         }
         let ctx = egui::Context::default();
-        let mut frame = || ctx.run_ui(egui::RawInput::default(), |ui| panel.show(ui, &Server::default(), &[], &[])).textures_delta.clear();
+        let mut frame = || ctx.run_ui(egui::RawInput::default(), |ui| panel.show(ui, &Server::default(), &[], &[], |_| {})).textures_delta.clear();
         frame();
         frame();
         assert_eq!(panel.seen, std::collections::HashSet::from([2]));
