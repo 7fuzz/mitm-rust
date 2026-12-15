@@ -1,4 +1,4 @@
-//! Per-session control of what an agent may do in that tab. This window is the only place a grant changes; nothing that
+//! Per-session control of what an agent may do in that tab. This tab is the only place a grant changes; nothing that
 //! arrives on the control socket can open it, enable a tab or change a mode.
 use std::time::Duration;
 
@@ -37,7 +37,6 @@ impl Expiry {
 
 #[derive(Default)]
 pub struct AgentUi {
-    pub open: bool,
     name: String,
     passphrase: String,
     reveal: bool,
@@ -110,15 +109,11 @@ impl AgentUi {
         self.granted(grants, tab);
     }
 
-    pub fn show(&mut self, ctx: &egui::Context, id: u64, title: &str, grants: &Grants, tab: &str) {
-        let mut open = self.open;
-        egui::Window::new(format!("Agent access · {title}")).id(egui::Id::new(("agent_access", id))).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
-            match self.granted(grants, tab) {
-                Some((agent, mode)) => self.granted_view(ui, grants, tab, &agent, mode),
-                None => self.enable_view(ui, grants, tab),
-            }
-        });
-        self.open = open;
+    pub fn show(&mut self, ui: &mut egui::Ui, grants: &Grants, tab: &str) {
+        match self.granted(grants, tab) {
+            Some((agent, mode)) => self.granted_view(ui, grants, tab, &agent, mode),
+            None => self.enable_view(ui, grants, tab),
+        }
     }
 
     fn enable_view(&mut self, ui: &mut egui::Ui, grants: &Grants, tab: &str) {

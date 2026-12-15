@@ -322,7 +322,7 @@ impl SshState {
                 open.runs.open = !open.runs.open;
             }
             if toggle_agent {
-                open.agent.open = !open.agent.open;
+                open.runs.show_access();
             }
             if open.session.is_exited() {
                 egui::Panel::bottom("ssh_ended").show(ui, |ui| {
@@ -341,7 +341,14 @@ impl SshState {
                 let tab = tab_id(open.id, &open.server.name);
                 let refused: Vec<_> = self.agent.as_ref().map(|a| a.journal.recent(Some(&tab), 200)).unwrap_or_default().into_iter().filter(|e| run::is_refusal(e.outcome)).collect();
                 let keys = self.agent.as_ref().map(|a| a.grants.key_history(&tab)).unwrap_or_default();
-                egui::Panel::bottom("ssh_run").resizable(true).default_size(280.0).show(ui, |ui| open.runs.show(ui, &open.server, &refused, &keys));
+                let (agent_ui, grants) = (&mut open.agent, self.agent.as_ref().map(|a| &a.grants));
+                egui::Panel::bottom("ssh_run").resizable(true).default_size(280.0).show(ui, |ui| {
+                    open.runs.show(ui, &open.server, &refused, &keys, |ui| {
+                        if let Some(grants) = grants {
+                            agent_ui.show(ui, grants, &tab);
+                        }
+                    })
+                });
             }
             let theme = self.prefs.theme(ui.visuals().dark_mode);
             let font = egui::FontId::monospace(self.prefs.font_size);
@@ -411,17 +418,8 @@ impl SshState {
         }
     }
 
-    fn agent_windows(&mut self, ctx: &egui::Context) {
-        let Some(agent) = &self.agent else { return };
-        for open in self.sessions.iter_mut().filter(|s| s.agent.open) {
-            open.agent.show(ctx, open.id, &open.server.name, &agent.grants, &tab_id(open.id, &open.server.name));
-        }
-
-    }
-
     fn windows(&mut self, ctx: &egui::Context, db: &Db) {
         self.passphrase_window(ctx);
-        self.agent_windows(ctx);
         let Some(form) = &mut self.form else { return };
         let mut outcome = None;
         egui::Window::new("Server").collapsible(false).resizable(false).show(ctx, |ui| outcome = form.show(ui));
