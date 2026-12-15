@@ -3058,7 +3058,7 @@ dependencies = [
 
 [[package]]
 name = "mitm-core"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "argon2",
  "base64 0.22.1",
@@ -3103,7 +3103,7 @@ dependencies = [
 
 [[package]]
 name = "mitm-desktop"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3134,7 +3134,7 @@ dependencies = [
 
 [[package]]
 name = "mitm-mcp"
-version = "0.2.1"
+version = "0.3.0"
 dependencies = [
  "dirs",
  "serde_json",
