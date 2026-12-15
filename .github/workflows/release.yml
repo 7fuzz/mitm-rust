@@ -17,18 +17,26 @@ jobs:
             target: 'aarch64-apple-darwin'
             binary_name: 'mitm-desktop'
             asset_name: 'mitm-desktop-macos-arm64'
+            mcp_binary_name: 'mitm-mcp'
+            mcp_asset_name: 'mitm-mcp-macos-arm64'
           - platform: 'macos-latest'
             target: 'x86_64-apple-darwin'
             binary_name: 'mitm-desktop'
             asset_name: 'mitm-desktop-macos-x64'
+            mcp_binary_name: 'mitm-mcp'
+            mcp_asset_name: 'mitm-mcp-macos-x64'
           - platform: 'ubuntu-22.04'
             target: 'x86_64-unknown-linux-gnu'
             binary_name: 'mitm-desktop'
             asset_name: 'mitm-desktop-linux-x64'
+            mcp_binary_name: 'mitm-mcp'
+            mcp_asset_name: 'mitm-mcp-linux-x64'
           - platform: 'windows-latest'
             target: 'x86_64-pc-windows-msvc'
             binary_name: 'mitm-desktop.exe'
             asset_name: 'mitm-desktop-windows-x64.exe'
+            mcp_binary_name: 'mitm-mcp.exe'
+            mcp_asset_name: 'mitm-mcp-windows-x64.exe'
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -50,19 +58,22 @@ jobs:
         run: cargo test --workspace
 
       - name: build release binary
-        run: cargo build --release --target ${{ matrix.target }} -p mitm-desktop
+        run: cargo build --release --target ${{ matrix.target }} -p mitm-desktop -p mitm-mcp
 
       # The release profile already strips symbols, so the binary is copied as is.
       - name: package binary and checksum
         shell: bash
         run: |
           cp target/${{ matrix.target }}/release/${{ matrix.binary_name }} ${{ matrix.asset_name }}
-          if command -v sha256sum >/dev/null; then
-            sha256sum ${{ matrix.asset_name }} > ${{ matrix.asset_name }}.sha256
-          else
-            shasum -a 256 ${{ matrix.asset_name }} > ${{ matrix.asset_name }}.sha256
-          fi
-          cat ${{ matrix.asset_name }}.sha256
+          cp target/${{ matrix.target }}/release/${{ matrix.mcp_binary_name }} ${{ matrix.mcp_asset_name }}
+          for asset in ${{ matrix.asset_name }} ${{ matrix.mcp_asset_name }}; do
+            if command -v sha256sum >/dev/null; then
+              sha256sum $asset > $asset.sha256
+            else
+              shasum -a 256 $asset > $asset.sha256
+            fi
+            cat $asset.sha256
+          done
 
       - name: upload release assets
         uses: softprops/action-gh-release@v2
@@ -71,4 +82,6 @@ jobs:
           files: |
             ${{ matrix.asset_name }}
             ${{ matrix.asset_name }}.sha256
+            ${{ matrix.mcp_asset_name }}
+            ${{ matrix.mcp_asset_name }}.sha256
           draft: true
