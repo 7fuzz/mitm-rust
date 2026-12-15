@@ -375,6 +375,7 @@ enum View {
     #[default]
     You,
     Agent,
+    Access,
 }
 
 #[derive(Default)]
@@ -409,7 +410,12 @@ fn mentions_sudo(block: &str) -> bool {
 }
 
 impl RunPanel {
-    pub fn show(&mut self, ui: &mut egui::Ui, server: &Server, refused: &[JournalEntry], keys: &[KeyEvent]) {
+    pub fn show_access(&mut self) {
+        self.open = true;
+        self.view = View::Access;
+    }
+
+    pub fn show(&mut self, ui: &mut egui::Ui, server: &Server, refused: &[JournalEntry], keys: &[KeyEvent], access: impl FnOnce(&mut egui::Ui)) {
         let busy = self.runs.iter().any(Run::running);
         let input_id = ui.make_persistent_id("ssh_run_input");
         let submit = ui.memory(|m| m.has_focus(input_id)) && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
@@ -452,7 +458,12 @@ impl RunPanel {
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.view, View::You, "You");
             ui.selectable_value(&mut self.view, View::Agent, if agent_unseen > 0 { format!("Agent ({agent_unseen} new)") } else { "Agent".into() });
+            ui.selectable_value(&mut self.view, View::Access, "Access");
         });
+        if self.view == View::Access {
+            access(ui);
+            return;
+        }
         let agent_view = self.view == View::Agent;
         let mut reuse = None;
         let mut force = None;
