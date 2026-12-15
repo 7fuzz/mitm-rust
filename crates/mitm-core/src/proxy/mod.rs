@@ -516,6 +516,7 @@ async fn handle_http(
         &req_method_str,
         &req_url_str,
         &req_host_str,
+        0,
         req_headers.clone(),
         req_body_bytes.clone(),
         &req_headers,
@@ -551,7 +552,7 @@ async fn handle_http(
                 .body(Full::new(Bytes::from("[MITM] Request dropped by Interceptor")))
                 .unwrap());
         }
-        Some(InterceptAction::Forward { modified_url, modified_method, modified_headers, modified_body }) => {
+        Some(InterceptAction::Forward { modified_url, modified_method, modified_headers, modified_body, .. }) => {
             was_intercepted = true;
             let u = modified_url.unwrap_or(req_url_str);
             let m = modified_method
@@ -674,6 +675,7 @@ async fn handle_http(
                 final_req_method.as_ref(),
                 &final_req_url,
                 &final_host,
+                res_status,
                 res_headers.clone(),
                 res_body.clone(),
                 &final_req_headers,
@@ -708,8 +710,11 @@ async fn handle_http(
                         .body(Full::new(Bytes::from("[MITM] Response dropped by Interceptor")))
                         .unwrap());
                 }
-                Some(InterceptAction::Forward { modified_headers, modified_body, .. }) => {
+                Some(InterceptAction::Forward { modified_status, modified_headers, modified_body, .. }) => {
                     was_intercepted = true;
+                    if let Some(code) = modified_status.filter(|c| StatusCode::from_u16(*c).is_ok()) {
+                        res_status = code;
+                    }
                     let body_was_modified = modified_body.is_some();
                     let mut final_headers = modified_headers.unwrap_or(res_headers);
                     if body_was_modified {

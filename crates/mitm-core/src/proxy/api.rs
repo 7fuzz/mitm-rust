@@ -190,6 +190,7 @@ impl MitmCore {
         flow_id: &str,
         modified_url: Option<String>,
         modified_method: Option<String>,
+        modified_status: Option<u16>,
         modified_headers: Option<Vec<(String, String)>>,
         modified_body: Option<Vec<u8>>,
     ) -> Result<(), String> {
@@ -197,6 +198,7 @@ impl MitmCore {
             let action = crate::proxy::intercept::InterceptAction::Forward {
                 modified_url,
                 modified_method,
+                modified_status,
                 modified_headers,
                 modified_body,
             };
@@ -284,7 +286,7 @@ impl MitmCore {
     pub fn forward_all_intercepted(&self) -> usize {
         self.pending_flow_ids()
             .iter()
-            .filter(|id| self.forward_intercepted_flow(id, None, None, None, None).is_ok())
+            .filter(|id| self.forward_intercepted_flow(id, None, None, None, None, None).is_ok())
             .count()
     }
 
