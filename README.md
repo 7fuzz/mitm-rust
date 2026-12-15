@@ -2,6 +2,17 @@
 
 An intercepting HTTP(S) and WebSocket proxy with a native desktop UI, written in Rust with `tokio`, `hyper`/`rustls` and `eframe` (egui). There's no webview, Node.js or npm.
 
+## Download
+
+Release builds are attached to each [GitHub release](../../releases). Each file has a `.sha256` next to it.
+
+| File | Platform |
+| --- | --- |
+| `mitm-desktop-linux-x64` | Linux x86_64 |
+| `mitm-desktop-macos-arm64`, `mitm-desktop-macos-x64` | macOS, Apple silicon and Intel |
+| `mitm-desktop-windows-x64.exe` | Windows x86_64 |
+| `mitm-mcp-linux-x64`, `mitm-mcp-macos-arm64`, `mitm-mcp-macos-x64` | Agent MCP server (see [Agent access](#agent-access)). Not built for Windows. |
+
 ## Run
 
 Requirements: a recent stable Rust toolchain. On Debian/Ubuntu, also:
@@ -56,17 +67,40 @@ Every module is a dock tab. Tabs can be split, moved or floated, and the layout 
 | Tab | What it does |
 | --- | --- |
 | Traffic | Live, virtualized flow table with search, filters and column layout. The Inspector shows headers, params, cookies and bodies (pretty, tree, form, preview, hex, raw), and can pop out into its own window. |
-| Intercept | Pause requests or responses by rule, edit them, then forward or drop. |
+| Intercept | Pause requests or responses by rule, scoped by listener or container. A request can be edited in full (method, URL, headers, body). A response can be edited in status code, headers and body. Forward with edits, forward unmodified, or drop. |
 | Rewrite | Rules that modify matching traffic automatically, with a live preview and a hit log. |
 | Repeater | Request tabs with `{{var}}` substitution, run history and response view. |
 | Collections | Saved requests in folders, per workspace, with pre/post requests and auto-extract rules. |
+| Compare | Two captured exchanges side by side (slots A and B), with a diff of headers, params and bodies. Send flows to it from Traffic or Repeater. |
 | Fuzzer | Sniper, pitchfork and cluster-bomb attacks over marked `{{variables}}`, with match rules and saved runs. |
 | WebSockets | Sessions and frames, with a composer to send text, JSON or binary frames. |
 | Webhooks | Local receiver with endpoints, signature verification, and replay to a URL. |
 | SSH | Saved servers opened in an in-app terminal with the right key in one click. Servers are credential entries in the `ssh` vault, so keys and passphrases are encrypted with the rest of your credentials; a pasted key is written to a private temp file only while its session runs. Copy with select or `Ctrl + Shift + C`, paste with `Ctrl + Shift + V`. Start it directly with `mitm --open ssh` or `mitm --open ssh:<server>`. |
+| Containers | Browser containers (from the Firefork browser fork) with their flows and runs. Clear a container's flows or one run's flows. |
 | Environments | Workspaces, environments and variables; import and export. |
+| Credentials | Encrypted vaults of entries and fields that requests reference by name. Locks after idle time; entries can be imported from JSON. SSH servers and database connections are stored here too. |
 | Settings | Proxy mode and listeners, certificate, appearance, shortcuts, data and a database browser. |
-| Utilities ▸ | JSON Diff, JSON Tools, CVSS (3.1 and 4.0), Encoding, Hashing, HMAC signature, DB Viewer (PostgreSQL, MySQL and MariaDB, optionally over an SSH tunnel; connections are credential entries in the `databases` vault, so passwords are encrypted with the rest of your credentials). |
+| Utilities ▸ | JSON Diff, JSON Tools, CVSS (3.1 and 4.0), Encoding, Hashing, HMAC signature, TOTP codes and QR, Markdown editor and preview (with Mermaid diagrams), DB Viewer (PostgreSQL, MySQL and MariaDB, optionally over an SSH tunnel; connections are credential entries in the `databases` vault, so passwords are encrypted with the rest of your credentials). |
+
+## Agent access
+
+An AI agent can run commands in an SSH tab you opened, through `mitm-mcp`, a stdio MCP server. It exposes three tools: `ssh_tabs`, `ssh_run` and `ssh_history`. It keeps no state and no secrets; every call goes to the running app over a local control socket, and the app decides what is allowed.
+
+Access is granted per tab, in the app only:
+
+1. Open an SSH tab and enable agent access on it. Pick how long the grant lasts (30 minutes, 2 hours, or until the tab closes).
+2. Give the agent the passphrase shown. By default it changes after every command; a grant can instead keep one fixed passphrase.
+3. Choose the mode: **read-only** (a fixed list of read commands, the default), **ask** (each command waits for your approval in the app) or **full**.
+
+Five wrong passphrases revoke the grant. Every call is recorded in the tab's journal with the agent's name, never the passphrase. Run history in the app splits into You and Agent.
+
+Register the server with your MCP client. For Claude Code:
+
+```bash
+claude mcp add mitm -- /path/to/mitm-mcp
+```
+
+The socket is `$XDG_RUNTIME_DIR/mitm/control.sock` (or `~/.local/share/mitm/control.sock`), private to your user. It is Unix only, so agent access is not available on Windows. The methods are documented in [docs/CONTROL_API.md](docs/CONTROL_API.md).
 
 Keyboard shortcuts are listed in [docs/SHORTCUTS.md](docs/SHORTCUTS.md) and under **Settings ▸ Shortcuts**.
 
@@ -111,4 +145,4 @@ crates/
 └── mitm-terminal/      # PTY session, VT emulator and egui terminal renderer (used by the SSH tab)
 ```
 
-More docs: [docs/WORKSPACE_FILE.md](docs/WORKSPACE_FILE.md) (the import/export format), [docs/API.md](docs/API.md) (the `MitmCore` API), [docs/DATABASE_SCHEMA.md](docs/DATABASE_SCHEMA.md).
+More docs: [docs/WORKSPACE_FILE.md](docs/WORKSPACE_FILE.md) (the import/export format), [docs/API.md](docs/API.md) (the `MitmCore` API), [docs/CONTROL_API.md](docs/CONTROL_API.md) (the control socket), [docs/DATABASE_SCHEMA.md](docs/DATABASE_SCHEMA.md), [docs/SHORTCUTS.md](docs/SHORTCUTS.md).
