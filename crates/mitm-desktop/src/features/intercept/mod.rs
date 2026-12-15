@@ -35,6 +35,7 @@ impl Default for RuleDraft {
 pub struct FlowEdit {
     pub url: String,
     pub method: String,
+    pub status: String,
     pub headers: Vec<HeaderItem>,
     pub body: String,
 }
@@ -124,6 +125,7 @@ impl InterceptState {
             self.edit = FlowEdit {
                 url: p.url.clone(),
                 method: p.method.clone(),
+                status: p.status_code.to_string(),
                 headers: header_items(&p.headers),
                 body: p.body_text.clone(),
             };
