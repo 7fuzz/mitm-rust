@@ -3,7 +3,7 @@ use crate::ui::theme::{self, Tone};
 use crate::app::command::Commands;
 use crate::widgets::button::{icon_button, primary};
 use crate::widgets::list_row::list_row;
-use crate::widgets::pills::{badge, method_text, render_method_pill};
+use crate::widgets::pills::{badge, method_text, render_method_pill, render_status_pill};
 use crate::widgets::section::section;
 use crate::widgets::toggle::labelled_toggle;
 use crate::widgets::{source_scope, split};
@@ -158,28 +158,39 @@ fn render_paused_flows_editor(ui: &mut egui::Ui, state: &mut InterceptState, cmd
         .num_columns(2)
         .spacing([12.0, 8.0])
         .show(ui, |ui| {
-            ui.label(RichText::new("Method").weak());
-            ui.horizontal(|ui| {
-                render_method_pill(ui, &state.edit.method);
-                egui::ComboBox::from_id_salt("edit_intercept_method_combo")
-                    .selected_text(&state.edit.method)
-                    .show_ui(ui, |ui| {
-                        for m in &["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"] {
-                            ui.selectable_value(&mut state.edit.method, m.to_string(), *m);
-                        }
-                    });
-            });
-            ui.end_row();
+            if active_flow.phase == "response" {
+                ui.label(RichText::new("Status").weak());
+                ui.horizontal(|ui| {
+                    if let Ok(code) = state.edit.status.trim().parse::<u16>() {
+                        render_status_pill(ui, code);
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut state.edit.status).font(egui::TextStyle::Monospace).desired_width(60.0));
+                });
+                ui.end_row();
+            } else {
+                ui.label(RichText::new("Method").weak());
+                ui.horizontal(|ui| {
+                    render_method_pill(ui, &state.edit.method);
+                    egui::ComboBox::from_id_salt("edit_intercept_method_combo")
+                        .selected_text(&state.edit.method)
+                        .show_ui(ui, |ui| {
+                            for m in &["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"] {
+                                ui.selectable_value(&mut state.edit.method, m.to_string(), *m);
+                            }
+                        });
+                });
+                ui.end_row();
 
-            ui.label(RichText::new("URL").weak());
-            let mut url_layouter = crate::widgets::template::singleline_layouter(egui::TextStyle::Monospace, None);
-            crate::widgets::template::show(ui, &mut state.edit.url, |text| {
-                egui::TextEdit::singleline(text)
-                    .font(egui::TextStyle::Monospace)
-                    .layouter(&mut url_layouter)
-                    .desired_width(f32::INFINITY)
-            });
-            ui.end_row();
+                ui.label(RichText::new("URL").weak());
+                let mut url_layouter = crate::widgets::template::singleline_layouter(egui::TextStyle::Monospace, None);
+                crate::widgets::template::show(ui, &mut state.edit.url, |text| {
+                    egui::TextEdit::singleline(text)
+                        .font(egui::TextStyle::Monospace)
+                        .layouter(&mut url_layouter)
+                        .desired_width(f32::INFINITY)
+                });
+                ui.end_row();
+            }
 
             ui.label(RichText::new("Headers").weak());
             ui.vertical(|ui| {

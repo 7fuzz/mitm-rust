@@ -62,6 +62,7 @@ pub fn handle(state: &mut InterceptState, cx: &Cx, cmd: Cmd) {
                 &flow_id,
                 modified.then(|| edit.url.clone()),
                 modified.then(|| edit.method.clone()),
+                modified.then(|| edit.status.trim().parse().ok()).flatten(),
                 modified.then(|| state.edited_headers()),
                 modified.then(|| edit.body.as_bytes().to_vec()),
             );
