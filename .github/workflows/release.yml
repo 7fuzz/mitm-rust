@@ -35,8 +35,6 @@ jobs:
             target: 'x86_64-pc-windows-msvc'
             binary_name: 'mitm-desktop.exe'
             asset_name: 'mitm-desktop-windows-x64.exe'
-            mcp_binary_name: 'mitm-mcp.exe'
-            mcp_asset_name: 'mitm-mcp-windows-x64.exe'
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -58,15 +56,19 @@ jobs:
         run: cargo test --workspace
 
       - name: build release binary
-        run: cargo build --release --target ${{ matrix.target }} -p mitm-desktop -p mitm-mcp
+        run: cargo build --release --target ${{ matrix.target }} -p mitm-desktop ${{ matrix.mcp_binary_name && '-p mitm-mcp' || '' }}
 
       # The release profile already strips symbols, so the binary is copied as is.
       - name: package binary and checksum
         shell: bash
         run: |
           cp target/${{ matrix.target }}/release/${{ matrix.binary_name }} ${{ matrix.asset_name }}
-          cp target/${{ matrix.target }}/release/${{ matrix.mcp_binary_name }} ${{ matrix.mcp_asset_name }}
-          for asset in ${{ matrix.asset_name }} ${{ matrix.mcp_asset_name }}; do
+          assets="${{ matrix.asset_name }}"
+          if [ -n "${{ matrix.mcp_binary_name }}" ]; then
+            cp target/${{ matrix.target }}/release/${{ matrix.mcp_binary_name }} ${{ matrix.mcp_asset_name }}
+            assets="$assets ${{ matrix.mcp_asset_name }}"
+          fi
+          for asset in $assets; do
             if command -v sha256sum >/dev/null; then
               sha256sum $asset > $asset.sha256
             else
