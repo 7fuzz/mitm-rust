@@ -63,6 +63,10 @@ fn random_passphrase() -> String {
 }
 
 impl AgentUi {
+    pub fn named(name: &str) -> Self {
+        Self { name: name.chars().take(40).collect(), ..Self::default() }
+    }
+
     /// The agent's name and mode while the tab is granted; forgets what it held once the grant is gone.
     pub fn granted(&mut self, grants: &Grants, tab: &str) -> Option<(String, Mode)> {
         match (grants.mode(tab), &self.agent) {
@@ -201,6 +205,11 @@ mod tests {
         assert_eq!(grants.current_passphrase(TAB).as_deref(), Some("orchid-falcon-7"));
         assert!(ui.passphrase.is_empty());
         assert_eq!(grants.authenticate(TAB, "orchid-falcon-7"), Ok("claude-code".to_string()));
+    }
+
+    #[test]
+    fn the_name_starts_as_the_server_name() {
+        assert_eq!(AgentUi::named("web").name, "web");
     }
 
     #[test]

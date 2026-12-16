@@ -225,7 +225,7 @@ impl SshState {
         self.next_id += 1;
         match spawn(ctx, server, self.prefs.scrollback) {
             Ok((session, launch)) => {
-                self.sessions.push(OpenSession { id, server: server.clone(), session, runs: RunPanel::default(), exec: None, agent: AgentUi::default(), _launch: launch });
+                self.sessions.push(OpenSession { id, server: server.clone(), session, runs: RunPanel::default(), exec: None, agent: AgentUi::named(&server.name), _launch: launch });
                 self.active = Some(id);
             }
             Err(e) => self.error = Some(e),
