@@ -517,6 +517,11 @@ impl RunPanel {
     fn start(&mut self, ctx: &egui::Context, server: &Server) -> Result<(), String> {
         let block = self.input.trim_end().to_string();
         if mentions_sudo(&block) && !self.shell.has_sudo() {
+            if !server.sudo_password.is_empty() {
+                self.begin(ctx, server, block, Some(&server.sudo_password))?;
+                self.input.clear();
+                return Ok(());
+            }
             self.sudo_ask = Some(SudoPrompt { block, password: String::new(), reveal: false, focused: false });
             return Ok(());
         }

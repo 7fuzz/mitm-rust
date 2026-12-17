@@ -59,7 +59,7 @@ impl TabExec {
     async fn with_sudo(&self, agent: &str, command: &str, timeout: Duration) -> Result<RunOutput, ExecError> {
         match self.attempt(agent, command, None, timeout).await {
             Err(ExecError::SudoNeedsPassword) if !self.shell.has_sudo() => {
-                let Some(mut password) = self.ask_password(command).await else { return Err(ExecError::SudoNeedsPassword) };
+                let Some(mut password) = self.password_for(command).await else { return Err(ExecError::SudoNeedsPassword) };
                 let result = self.attempt(agent, command, Some(&password), timeout).await;
                 password.zeroize();
                 if result == Err(ExecError::SudoNeedsPassword) {
@@ -73,6 +73,13 @@ impl TabExec {
             }
             other => other,
         }
+    }
+
+    async fn password_for(&self, command: &str) -> Option<String> {
+        if self.server.sudo_password.is_empty() {
+            return self.ask_password(command).await;
+        }
+        Some(self.server.sudo_password.clone())
     }
 
     async fn ask_password(&self, command: &str) -> Option<String> {

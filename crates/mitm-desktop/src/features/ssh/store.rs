@@ -13,6 +13,7 @@ pub struct Server {
     pub port: Option<u16>,
     pub private_key: String,
     pub passphrase: String,
+    pub sudo_password: String,
     pub key_path: String,
     pub tags: Vec<String>,
 }
@@ -32,6 +33,7 @@ fn fields_for(server: &Server) -> Vec<Field> {
         text("port", server.port.map(|p| p.to_string()).unwrap_or_default()),
         secret("private_key", &server.private_key),
         secret("passphrase", &server.passphrase),
+        secret("sudo_password", &server.sudo_password),
         text("key_path", &server.key_path),
     ]
 }
@@ -49,6 +51,7 @@ fn server_from(credential: &Credential) -> Option<Server> {
         port: get("port").parse().ok(),
         private_key: get("private_key"),
         passphrase: get("passphrase"),
+        sudo_password: get("sudo_password"),
         key_path: get("key_path"),
         tags: credential.tags.clone(),
     })
@@ -129,6 +132,7 @@ mod tests {
             port: Some(2222),
             private_key: "-----BEGIN KEY-----\nabc\n-----END KEY-----\n".into(),
             passphrase: "hunter2".into(),
+            sudo_password: "s3cret".into(),
             key_path: "/home/me/.ssh/id_ed25519".into(),
             tags: vec!["prod".into(), "web".into()],
         }
@@ -159,7 +163,7 @@ mod tests {
         save_server(&db, None, &server("web1")).unwrap();
         let vault = vault_id(&db).unwrap();
         let credential = existing(&db, &vault, "web1").unwrap().unwrap();
-        for key in ["private_key", "passphrase"] {
+        for key in ["private_key", "passphrase", "sudo_password"] {
             assert_eq!(credential.field(key).unwrap().kind, FieldKind::Secret);
         }
         std::fs::remove_dir_all(dir).unwrap();

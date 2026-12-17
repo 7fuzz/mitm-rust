@@ -8,6 +8,7 @@ pub struct ServerForm {
     port: String,
     tags: String,
     show_passphrase: bool,
+    show_sudo: bool,
 }
 
 impl ServerForm {
@@ -18,6 +19,7 @@ impl ServerForm {
             tags: server.tags.join(", "),
             server,
             show_passphrase: false,
+            show_sudo: false,
         }
     }
 
@@ -52,6 +54,14 @@ impl ServerForm {
                 ui.add(egui::TextEdit::singleline(&mut self.server.passphrase).password(!self.show_passphrase).hint_text("optional"));
                 if ui.small_button(if self.show_passphrase { "Hide" } else { "Show" }).clicked() {
                     self.show_passphrase = !self.show_passphrase;
+                }
+            });
+            ui.end_row();
+            ui.label("Sudo password");
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut self.server.sudo_password).password(!self.show_sudo).hint_text("optional"));
+                if ui.small_button(if self.show_sudo { "Hide" } else { "Show" }).clicked() {
+                    self.show_sudo = !self.show_sudo;
                 }
             });
             ui.end_row();
