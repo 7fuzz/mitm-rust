@@ -19,6 +19,7 @@ const POLL_EVERY: Duration = Duration::from_millis(20);
 pub struct TabExec {
     tab: String,
     server: Server,
+    sudo_password: Mutex<String>,
     shell: SharedShell,
     ctx: egui::Context,
     events: mpsc::UnboundedSender<UiEvent>,
@@ -30,11 +31,15 @@ pub struct TabExec {
 
 impl TabExec {
     pub fn new(tab: String, server: Server, shell: SharedShell, ctx: egui::Context, events: mpsc::UnboundedSender<UiEvent>) -> Arc<Self> {
-        Arc::new(Self { tab, server, shell, ctx, events, gate: Default::default(), ended: AtomicBool::new(false), current: Mutex::new(None) })
+        Arc::new(Self { tab, sudo_password: Mutex::new(server.sudo_password.clone()), server, shell, ctx, events, gate: Default::default(), ended: AtomicBool::new(false), current: Mutex::new(None) })
     }
 
     pub fn set_ended(&self, ended: bool) {
         self.ended.store(ended, Ordering::Relaxed);
+    }
+
+    pub fn set_sudo_password(&self, password: &str) {
+        *self.sudo_password.lock().unwrap() = password.to_string();
     }
 
     pub fn shell(&self) -> &SharedShell {
@@ -76,10 +81,11 @@ impl TabExec {
     }
 
     async fn password_for(&self, command: &str) -> Option<String> {
-        if self.server.sudo_password.is_empty() {
+        let saved = self.sudo_password.lock().unwrap().clone();
+        if saved.is_empty() {
             return self.ask_password(command).await;
         }
-        Some(self.server.sudo_password.clone())
+        Some(saved)
     }
 
     async fn ask_password(&self, command: &str) -> Option<String> {

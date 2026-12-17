@@ -390,6 +390,7 @@ pub struct RunPanel {
     /// Runs whose result has been opened at least once; the rest carry a mark.
     seen: std::collections::HashSet<u64>,
     sudo_ask: Option<SudoPrompt>,
+    sudo_to_save: Option<String>,
 }
 
 struct SudoPrompt {
@@ -410,6 +411,10 @@ fn mentions_sudo(block: &str) -> bool {
 }
 
 impl RunPanel {
+    pub fn take_sudo_to_save(&mut self) -> Option<String> {
+        self.sudo_to_save.take()
+    }
+
     pub fn show_access(&mut self) {
         self.open = true;
         self.view = View::Access;
@@ -432,7 +437,7 @@ impl RunPanel {
                 if ui.button("Forget sudo").on_hover_text("Drop the stored sudo password from the shell").clicked() {
                     self.shell.forget_sudo();
                 }
-            } else if ui.button("Sudo").on_hover_text("Store the sudo password in the shell; the agent's sudo uses it without seeing it").clicked() {
+            } else if ui.button("Sudo").on_hover_text("Save the sudo password on this server; the block and the agent use it without asking").clicked() {
                 self.sudo_ask = Some(SudoPrompt { block: String::new(), password: String::new(), reveal: false, focused: false });
             }
             if self.shell.exists() && ui.button("New shell").on_hover_text("Forget functions, variables and the working directory").clicked() {
@@ -557,9 +562,8 @@ impl RunPanel {
             let Some(mut ask) = self.sudo_ask.take() else { return };
             let block = std::mem::take(&mut ask.block);
             if block.is_empty() {
-                if let Err(e) = self.store_sudo(ctx, server, &ask.password) {
-                    self.error = Some(e);
-                }
+                self.sudo_to_save = Some(std::mem::take(&mut ask.password));
+                self.error = None;
                 return;
             }
             match self.begin(ctx, server, block, Some(&ask.password)) {
@@ -567,14 +571,6 @@ impl RunPanel {
                 Err(e) => self.error = Some(e),
             }
         }
-    }
-
-    fn store_sudo(&mut self, ctx: &egui::Context, server: &Server, password: &str) -> Result<(), String> {
-        let (events, _unused) = mpsc::channel();
-        self.shell.submit(server, ctx, &sudo_setup(password), events)?;
-        self.shell.mark_sudo();
-        self.error = None;
-        Ok(())
     }
 
     fn begin(&mut self, ctx: &egui::Context, server: &Server, block: String, password: Option<&str>) -> Result<(), String> {

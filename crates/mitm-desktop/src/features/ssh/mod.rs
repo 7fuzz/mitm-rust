@@ -418,8 +418,27 @@ impl SshState {
         }
     }
 
+    fn save_sudo_passwords(&mut self, db: &Db) {
+        let mut saved = false;
+        for open in &mut self.sessions {
+            let Some(password) = open.runs.take_sudo_to_save() else { continue };
+            open.server.sudo_password = password;
+            if let Some(exec) = &open.exec {
+                exec.set_sudo_password(&open.server.sudo_password);
+            }
+            match store::save_server(db, Some(&open.server.name), &open.server) {
+                Ok(()) => saved = true,
+                Err(e) => self.error = Some(e),
+            }
+        }
+        if saved {
+            self.reload(db);
+        }
+    }
+
     fn windows(&mut self, ctx: &egui::Context, db: &Db) {
         self.passphrase_window(ctx);
+        self.save_sudo_passwords(db);
         let Some(form) = &mut self.form else { return };
         let mut outcome = None;
         egui::Window::new("Server").collapsible(false).resizable(false).show(ctx, |ui| outcome = form.show(ui));
