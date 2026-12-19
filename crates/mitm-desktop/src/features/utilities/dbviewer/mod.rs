@@ -49,6 +49,7 @@ struct ProfileForm {
     use_ssh: bool,
     ssh: SshConfig,
     ssh_port: String,
+    servers: Vec<String>,
     show_password: bool,
     show_ssh_secret: bool,
 }
@@ -113,6 +114,7 @@ struct App {
     next_query_number: usize,
     error: Option<String>,
     last_connect: Option<(usize, String, String)>,
+    tunnel_key: Option<crate::features::ssh::keyfile::KeyFile>,
     reload_tabs_on_connect: bool,
 }
 
@@ -155,6 +157,7 @@ impl App {
             next_query_number: 1,
             error,
             last_connect: None,
+            tunnel_key: None,
             reload_tabs_on_connect: false,
         }
     }
@@ -187,6 +190,15 @@ impl App {
         if let Some(ssh) = profile.ssh.as_mut().filter(|_| !ssh_secret.is_empty()) {
             ssh.secret = ssh_secret;
         }
+        if let Some(ssh) = profile.ssh.as_mut().filter(|s| !s.server.is_empty()) {
+            match self.resolve_ssh_server(ssh) {
+                Ok(resolved) => *ssh = resolved,
+                Err(e) => {
+                    self.error = Some(e);
+                    return;
+                }
+            }
+        }
         self.connection = Connection::Connecting(profile.name.clone());
         self.reset_databases();
         if !keep_tabs {
@@ -205,6 +217,32 @@ impl App {
             let _ = tx.send(Event::Connected(result));
             ctx.request_repaint();
         });
+    }
+
+    pub(super) fn ssh_server_names(&self) -> Vec<String> {
+        crate::features::ssh::store::load_servers(&self.db).unwrap_or_default().into_iter().map(|s| s.name).collect()
+    }
+
+    pub(super) fn linked_server(&self, name: &str) -> Result<crate::features::ssh::store::Server, String> {
+        let servers = crate::features::ssh::store::load_servers(&self.db)?;
+        servers.into_iter().find(|s| s.name.eq_ignore_ascii_case(name)).ok_or_else(|| format!("No SSH server named \"{name}\""))
+    }
+
+    /// Reads the linked server's current settings, keeping a passphrase typed at the prompt when the server has none.
+    fn resolve_ssh_server(&mut self, linked: &SshConfig) -> Result<SshConfig, String> {
+        let server = self.linked_server(&linked.server)?;
+        let identity_file = if !server.key_path.is_empty() {
+            server.key_path.clone()
+        } else if !server.private_key.is_empty() {
+            let key = crate::features::ssh::keyfile::KeyFile::write(&server.private_key)?;
+            let path = key.path().to_string_lossy().into_owned();
+            self.tunnel_key = Some(key);
+            path
+        } else {
+            String::new()
+        };
+        let secret = if server.passphrase.is_empty() { linked.secret.clone() } else { server.passphrase.clone() };
+        Ok(SshConfig { host: server.host, port: server.port, user: server.user, identity_file, secret, server: linked.server.clone() })
     }
 
     fn reset_databases(&mut self) {
@@ -733,7 +771,7 @@ impl App {
                         Ok(()) => self.reload_profiles(),
                         Err(e) => {
                             self.error = Some(e);
-                            self.form = Some(ProfileForm::new(index, profile));
+                            self.form = Some(ProfileForm::new(index, profile, self.ssh_server_names()));
                         }
                     }
                 }
@@ -810,13 +848,14 @@ impl App {
 }
 
 impl ProfileForm {
-    fn new(index: Option<usize>, profile: Profile) -> Self {
+    fn new(index: Option<usize>, profile: Profile, servers: Vec<String>) -> Self {
         let ssh = profile.ssh.clone().unwrap_or_default();
         Self {
             index,
             use_ssh: profile.ssh.is_some(),
             ssh_port: ssh.port.map(|p| p.to_string()).unwrap_or_default(),
             ssh,
+            servers,
             profile,
             show_password: false,
             show_ssh_secret: false,
@@ -864,6 +903,18 @@ impl ProfileForm {
             ui.checkbox(&mut self.use_ssh, "Connect through SSH tunnel");
             ui.end_row();
             if self.use_ssh {
+                ui.label("SSH server");
+                egui::ComboBox::from_id_salt("profile_ssh_server")
+                    .selected_text(if self.ssh.server.is_empty() { "Custom" } else { self.ssh.server.as_str() })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.ssh.server, String::new(), "Custom");
+                        for name in &self.servers {
+                            ui.selectable_value(&mut self.ssh.server, name.clone(), name);
+                        }
+                    });
+                ui.end_row();
+            }
+            if self.use_ssh && self.ssh.server.is_empty() {
                 ui.label("SSH host");
                 ui.text_edit_singleline(&mut self.ssh.host);
                 ui.end_row();
@@ -888,7 +939,7 @@ impl ProfileForm {
             ui.label(RichText::new("Host/port above are resolved from the SSH server.").weak().small());
         }
         let mut outcome = None;
-        let valid = !self.profile.name.trim().is_empty() && (!self.use_ssh || !self.ssh.host.trim().is_empty());
+        let valid = !self.profile.name.trim().is_empty() && (!self.use_ssh || !self.ssh.server.is_empty() || !self.ssh.host.trim().is_empty());
         if valid && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             outcome = Some(true);
         }
@@ -908,6 +959,9 @@ impl ProfileForm {
 
     fn finish(mut self) -> (Option<usize>, Profile) {
         self.ssh.port = self.ssh_port.trim().parse().ok();
+        if !self.ssh.server.is_empty() {
+            self.ssh = SshConfig { server: self.ssh.server, ..SshConfig::default() };
+        }
         self.profile.ssh = self.use_ssh.then_some(self.ssh);
         (self.index, self.profile)
     }

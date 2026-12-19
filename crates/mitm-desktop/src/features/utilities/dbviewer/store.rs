@@ -30,7 +30,9 @@ fn fields_for(profile: &Profile) -> Vec<Field> {
         secret("password", &profile.password),
         text("read_only", profile.read_only),
     ];
-    if let Some(ssh) = &profile.ssh {
+    if let Some(ssh) = profile.ssh.as_ref().filter(|s| !s.server.is_empty()) {
+        fields.push(text("ssh_server", &ssh.server));
+    } else if let Some(ssh) = &profile.ssh {
         fields.push(text("ssh_host", &ssh.host));
         fields.push(text("ssh_port", ssh.port.map(|p| p.to_string()).unwrap_or_default()));
         fields.push(text("ssh_user", &ssh.user));
@@ -44,13 +46,15 @@ fn profile_from(credential: &Credential) -> Option<Profile> {
     let get = |key: &str| credential.field(key).map(|f| f.value.as_str());
     let host = get("host").filter(|h| !h.is_empty())?;
     let engine: Engine = get("engine").and_then(|e| serde_json::from_value(e.into()).ok()).unwrap_or_default();
-    let ssh = get("ssh_host").filter(|h| !h.is_empty()).map(|host| SshConfig {
+    let linked = get("ssh_server").filter(|s| !s.is_empty()).map(|server| SshConfig { server: server.into(), ..SshConfig::default() });
+    let ssh = linked.or_else(|| get("ssh_host").filter(|h| !h.is_empty()).map(|host| SshConfig {
         host: host.into(),
         port: get("ssh_port").and_then(|p| p.parse().ok()),
         user: get("ssh_user").unwrap_or_default().into(),
         identity_file: get("ssh_identity_file").unwrap_or_default().into(),
         secret: get("ssh_secret").unwrap_or_default().into(),
-    });
+        server: String::new(),
+    }));
     Some(Profile {
         name: credential.name.clone(),
         engine,
@@ -165,9 +169,18 @@ mod tests {
             name: name.into(),
             engine: Engine::MySql,
             password: "pw".into(),
-            ssh: Some(SshConfig { host: "bastion".into(), port: Some(2222), user: "me".into(), identity_file: "k".into(), secret: "s".into() }),
+            ssh: Some(SshConfig { host: "bastion".into(), port: Some(2222), user: "me".into(), identity_file: "k".into(), secret: "s".into(), server: String::new() }),
             ..Profile::default()
         }
+    }
+
+    #[test]
+    fn a_profile_linked_to_an_ssh_server_stores_only_its_name() {
+        let (db, dir) = temp_db();
+        let linked = Profile { ssh: Some(SshConfig { server: "web".into(), ..SshConfig::default() }), ..profile("prod") };
+        save_profile(&db, None, &linked).unwrap();
+        assert_eq!(load_profiles(&db).unwrap(), vec![linked]);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

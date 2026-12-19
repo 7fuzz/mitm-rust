@@ -128,7 +128,7 @@ mod tests {
 
     #[test]
     fn builds_forward_args() {
-        let ssh = SshConfig { host: "bastion".into(), port: Some(2222), user: "me".into(), identity_file: "/k".into(), secret: String::new() };
+        let ssh = SshConfig { host: "bastion".into(), port: Some(2222), user: "me".into(), identity_file: "/k".into(), secret: String::new(), server: String::new() };
         let args = forward_args(&ssh, 5555, "db.internal", 5432);
         assert!(args.windows(2).any(|w| w == ["-L", "127.0.0.1:5555:db.internal:5432"]));
         assert!(args.windows(2).any(|w| w == ["-p", "2222"]));

@@ -55,10 +55,20 @@ impl App {
         }
     }
 
+    fn needs_ssh_secret(&self, ssh: &dbviewer_core::SshConfig) -> bool {
+        if ssh.server.is_empty() {
+            return ssh.secret.is_empty();
+        }
+        match self.linked_server(&ssh.server) {
+            Ok(server) => server.passphrase.is_empty() && !crate::features::ssh::launch::key_opens_with(&server, ""),
+            Err(_) => false,
+        }
+    }
+
     pub(super) fn request_connect(&mut self, ctx: &egui::Context, index: usize) {
         let profile = &self.profiles[index];
         let ask_db = profile.password.is_empty();
-        let ask_ssh = profile.ssh.as_ref().is_some_and(|s| s.secret.is_empty());
+        let ask_ssh = profile.ssh.as_ref().is_some_and(|s| self.needs_ssh_secret(s));
         if ask_db || ask_ssh {
             self.prompt = Some(super::PasswordPrompt { index, password: String::new(), ssh_secret: String::new(), ask_db, ask_ssh, focused: false, reveal: false });
         } else {
@@ -177,7 +187,7 @@ impl App {
             self.request_connect(ui.ctx(), i);
         }
         if let Some(i) = edit {
-            self.form = Some(super::ProfileForm::new(Some(i), self.profiles[i].clone()));
+            self.form = Some(super::ProfileForm::new(Some(i), self.profiles[i].clone(), self.ssh_server_names()));
         }
         if let Some(i) = delete {
             if let Err(e) = super::store::delete_profile(&self.db, &self.profiles[i].name) {
@@ -186,7 +196,7 @@ impl App {
             self.reload_profiles();
         }
         if new {
-            self.form = Some(super::ProfileForm::new(None, dbviewer_core::Profile::default()));
+            self.form = Some(super::ProfileForm::new(None, dbviewer_core::Profile::default(), self.ssh_server_names()));
         }
         if disconnect {
             self.disconnect();

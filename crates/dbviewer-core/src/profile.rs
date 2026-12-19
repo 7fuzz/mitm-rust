@@ -12,6 +12,10 @@ pub struct SshConfig {
     /// Key passphrase or SSH password. Stored in plain text; empty means ask on connect.
     #[serde(default)]
     pub secret: String,
+    /// Name of a saved SSH server to tunnel through; its host, user, key and passphrase are read at connect time,
+    /// so the other fields stay empty.
+    #[serde(default)]
+    pub server: String,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
