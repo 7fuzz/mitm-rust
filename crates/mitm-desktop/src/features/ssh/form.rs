@@ -1,6 +1,6 @@
 use egui::RichText;
 
-use super::store::Server;
+use super::store::{Forward, Server};
 use super::tunnel::{Scheme, Tunnel};
 
 pub struct ServerForm {
@@ -10,6 +10,7 @@ pub struct ServerForm {
     tags: String,
     show_passphrase: bool,
     show_sudo: bool,
+    keys: Vec<String>,
 }
 
 impl ServerForm {
@@ -21,7 +22,13 @@ impl ServerForm {
             server,
             show_passphrase: false,
             show_sudo: false,
+            keys: Vec::new(),
         }
+    }
+
+    pub fn with_keys(mut self, keys: Vec<String>) -> Self {
+        self.keys = keys;
+        self
     }
 
     /// `Some(true)` = save, `Some(false)` = cancel.
@@ -66,6 +73,26 @@ impl ServerForm {
                 }
             });
             ui.end_row();
+            ui.label("Forward key");
+            ui.vertical(|ui| {
+                egui::ComboBox::from_id_salt("ssh_forward").selected_text(self.server.forward.label()).show_ui(ui, |ui| {
+                    for forward in Forward::ALL {
+                        ui.selectable_value(&mut self.server.forward, forward, forward.label());
+                    }
+                });
+                if self.server.forward == Forward::App {
+                    let shown = if self.server.forward_key.is_empty() { "choose a key" } else { self.server.forward_key.as_str() };
+                    egui::ComboBox::from_id_salt("ssh_forward_key").selected_text(shown).show_ui(ui, |ui| {
+                        for name in &self.keys {
+                            ui.selectable_value(&mut self.server.forward_key, name.clone(), name);
+                        }
+                    });
+                }
+                if self.server.forward != Forward::Off {
+                    ui.checkbox(&mut self.server.forward_runs, "Also in run blocks").on_hover_text("The run shell is shared with the AI agent, so its commands could use the key too");
+                }
+            });
+            ui.end_row();
             ui.label("Tags");
             ui.add(egui::TextEdit::singleline(&mut self.tags).hint_text("comma separated"));
             ui.end_row();
@@ -74,7 +101,7 @@ impl ServerForm {
         if !self.server.key_path.is_empty() && !self.server.private_key.is_empty() {
             ui.label(RichText::new("The key file is used; the pasted key is ignored.").weak().small());
         }
-        let valid = !self.server.name.trim().is_empty() && !self.server.host.trim().is_empty();
+        let valid = !self.server.name.trim().is_empty() && !self.server.host.trim().is_empty() && (self.server.forward != Forward::App || !self.server.forward_key.is_empty());
         let mut outcome = None;
         if valid && ui.input(|i| i.key_pressed(egui::Key::Enter) && i.modifiers.command) {
             outcome = Some(true);

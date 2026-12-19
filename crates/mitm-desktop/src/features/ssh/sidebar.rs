@@ -3,7 +3,8 @@ use mitm_core::credentials;
 use mitm_core::db::Db;
 
 use super::form::ServerForm;
-use super::store::{self, Server};
+use super::keys::KeyForm;
+use super::store::{self, Forward, Key, Server};
 use super::tunnel::Tunnel;
 use super::tunnel_run::Status;
 use super::SshState;
@@ -34,7 +35,7 @@ impl SshState {
             ui.heading("Servers");
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if icon_button(ui, icons::PLUS, "New server").clicked() {
-                    self.form = Some(ServerForm::new(None, Server::default()));
+                    self.form = Some(ServerForm::new(None, Server::default()).with_keys(self.key_names()));
                 }
             });
         });
@@ -49,6 +50,7 @@ impl SshState {
             ui.label(RichText::new("No servers yet").weak().small());
             return;
         }
+        egui::Panel::bottom("ssh_keys").resizable(false).show(ui, |ui| self.key_list(ui, db));
         if self.servers.iter().any(|s| !s.tunnels.is_empty()) {
             let mut picked = None;
             egui::Panel::bottom("ssh_tunnels").resizable(true).default_size(110.0).show(ui, |ui| picked = self.tunnel_list(ui));
@@ -77,13 +79,71 @@ impl SshState {
         });
         match action {
             Some(Action::Open(server)) => self.open(ui.ctx(), &server),
-            Some(Action::Edit(server)) => self.form = Some(ServerForm::new(Some(server.name.clone()), server)),
+            Some(Action::Edit(server)) => self.form = Some(ServerForm::new(Some(server.name.clone()), server).with_keys(self.key_names())),
             Some(Action::Delete(name)) => {
                 if let Err(e) = store::delete_server(db, &name) {
                     self.error = Some(e);
                 }
                 self.reload(db);
             }
+            None => {}
+        }
+    }
+
+    fn key_list(&mut self, ui: &mut egui::Ui, db: &Db) {
+        let mut edit = None;
+        let mut delete = None;
+        egui::CollapsingHeader::new(format!("Keys ({})", self.keys.len())).id_salt("ssh_keys_header").show(ui, |ui| {
+            for key in &self.keys {
+                ui.horizontal(|ui| {
+                    ui.label(&key.name);
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if icon_button(ui, icons::TRASH, "Delete").clicked() {
+                            delete = Some(key.name.clone());
+                        }
+                        if icon_button(ui, icons::PENCIL_SIMPLE, "Edit").clicked() {
+                            edit = Some(key.clone());
+                        }
+                    });
+                });
+            }
+            if ui.small_button("New key").clicked() {
+                edit = Some(Key::default());
+            }
+        });
+        if let Some(key) = edit {
+            let previous = Some(key.name.clone()).filter(|n| !n.is_empty());
+            self.key_form = Some(KeyForm::new(previous, key));
+        }
+        if let Some(name) = delete {
+            let users: Vec<&str> = self.servers.iter().filter(|s| s.forward == Forward::App && s.forward_key.eq_ignore_ascii_case(&name)).map(|s| s.name.as_str()).collect();
+            if users.is_empty() {
+                match store::delete_key(db, &name) {
+                    Ok(()) => self.reload(db),
+                    Err(e) => self.error = Some(e),
+                }
+            } else {
+                self.error = Some(format!("Key \"{name}\" is forwarded by {}", users.join(", ")));
+            }
+        }
+    }
+
+    pub(super) fn key_window(&mut self, ctx: &egui::Context, db: &Db) {
+        let Some(form) = &mut self.key_form else { return };
+        let mut outcome = None;
+        egui::Window::new("Key").collapsible(false).resizable(false).show(ctx, |ui| outcome = form.show(ui));
+        match outcome {
+            Some(true) => {
+                let (previous, key) = self.key_form.take().expect("form present").finish();
+                match store::save_key(db, previous.as_deref(), &key) {
+                    Ok(()) => self.reload(db),
+                    Err(e) => {
+                        self.error = Some(e);
+                        self.key_form = Some(KeyForm::new(previous, key));
+                    }
+                }
+            }
+            Some(false) => self.key_form = None,
             None => {}
         }
     }

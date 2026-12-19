@@ -7,6 +7,7 @@ mod agent_exec;
 mod form;
 mod host;
 mod keyagent;
+mod keys;
 pub mod keyfile;
 pub mod launch;
 mod prefs;
@@ -33,7 +34,8 @@ use agent::{mode_label, AgentUi};
 use form::ServerForm;
 use launch::Launch;
 use run::RunPanel;
-use store::Server;
+use keys::KeyForm;
+use store::{Key, Server};
 
 pub use prefs::SshPrefs;
 
@@ -80,6 +82,8 @@ pub struct SshState {
     next_id: u64,
     filter: String,
     form: Option<ServerForm>,
+    keys: Vec<Key>,
+    key_form: Option<KeyForm>,
     passphrase_prompt: Option<PassphrasePrompt>,
     error: Option<String>,
     unlock_password: String,
@@ -193,10 +197,12 @@ impl SshState {
         if self.loaded || Self::locked(db) {
             return;
         }
-        match store::load_servers(db) {
-            Ok(servers) => {
+        match store::load_servers(db).and_then(|servers| Ok((servers, store::load_keys(db)?))) {
+            Ok((servers, keys)) => {
                 self.servers = servers;
+                self.keys = keys;
                 self.loaded = true;
+                self.refresh_open_forwarding();
             }
             Err(e) => self.error = Some(e),
         }
@@ -222,6 +228,22 @@ impl SshState {
         self.loaded = false;
         self.load(db);
         self.tunnels.reconcile(&self.servers);
+    }
+
+    /// A reconnect uses the open tab's own copy of the server, so edits to its forwarding or key have to reach it.
+    fn refresh_open_forwarding(&mut self) {
+        for open in &mut self.sessions {
+            if let Some(saved) = self.servers.iter().find(|s| s.name.eq_ignore_ascii_case(&open.server.name)) {
+                open.server.forward = saved.forward;
+                open.server.forward_key = saved.forward_key.clone();
+                open.server.forward_runs = saved.forward_runs;
+                open.server.forward_material = saved.forward_material.clone();
+            }
+        }
+    }
+
+    fn key_names(&self) -> Vec<String> {
+        self.keys.iter().map(|k| k.name.clone()).collect()
     }
 
     /// Once per run, as soon as the servers are readable.
@@ -477,6 +499,7 @@ impl SshState {
     fn windows(&mut self, ctx: &egui::Context, db: &Db) {
         self.passphrase_window(ctx);
         self.save_sudo_passwords(db);
+        self.key_window(ctx, db);
         let Some(form) = &mut self.form else { return };
         let mut outcome = None;
         egui::Window::new("Server").collapsible(false).resizable(false).show(ctx, |ui| outcome = form.show(ui));
@@ -492,7 +515,7 @@ impl SshState {
                     }
                     Err(e) => {
                         self.error = Some(e);
-                        self.form = Some(ServerForm::new(previous, server));
+                        self.form = Some(ServerForm::new(previous, server).with_keys(self.key_names()));
                     }
                 }
             }
