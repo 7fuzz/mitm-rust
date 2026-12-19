@@ -354,6 +354,7 @@ impl eframe::App for MitmApp {
     }
 
     fn on_exit(&mut self) {
+        crate::features::ssh::shutdown_key_agent();
         self.state.repeater.flush(&self.core.db);
         self.state.collections.flush(&self.core.db);
         self.state.environments.flush(&self.core.db);

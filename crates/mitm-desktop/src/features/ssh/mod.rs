@@ -6,6 +6,7 @@ mod agent_dialog;
 mod agent_exec;
 mod form;
 mod host;
+mod keyagent;
 pub mod keyfile;
 pub mod launch;
 mod prefs;
@@ -35,6 +36,11 @@ use run::RunPanel;
 use store::Server;
 
 pub use prefs::SshPrefs;
+
+/// Stops the private ssh-agent, if one was started, so the forwarded keys do not outlive the app.
+pub fn shutdown_key_agent() {
+    keyagent::shutdown();
+}
 
 struct OpenSession {
     id: u64,
@@ -504,7 +510,7 @@ fn next_launch_tag() -> u16 {
 }
 
 fn spawn(ctx: &egui::Context, server: &Server, scrollback: usize) -> Result<(Session, Launch), String> {
-    let launch = launch::prepare(server, next_launch_tag())?;
+    let launch = launch::prepare_forwarding(server, next_launch_tag())?;
     let session = Session::spawn(server.name.clone(), "ssh", &launch.args, &launch.env, scrollback, ctx.clone())?;
     Ok((session, launch))
 }

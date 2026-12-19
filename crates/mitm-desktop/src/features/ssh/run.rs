@@ -296,14 +296,14 @@ fn pump(pipe: impl Read + Send + 'static, shared: &Arc<Shared>, ctx: &egui::Cont
     });
 }
 
-fn runtime_dir() -> PathBuf {
+pub(super) fn runtime_dir() -> PathBuf {
     match std::env::var_os("XDG_RUNTIME_DIR") {
         Some(dir) => PathBuf::from(dir).join("mitm-ssh"),
         None => std::env::temp_dir().join(format!("mitm-ssh-{}", std::process::id())),
     }
 }
 
-fn private_dir(dir: &Path) -> Result<(), String> {
+pub(super) fn private_dir(dir: &Path) -> Result<(), String> {
     match create_private_dir(dir) {
         Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => Err(format!("Creating {}: {e}", dir.display())),
         _ => Ok(()),
@@ -334,7 +334,8 @@ pub(super) fn command_for(server: &Server) -> Result<(Command, Launch), String> 
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     private_dir(&dir)?;
-    let launch = launch::prepare(server, RUN_TAG.fetch_add(1, Ordering::Relaxed))?;
+    let tag = RUN_TAG.fetch_add(1, Ordering::Relaxed);
+    let launch = if server.forward_runs { launch::prepare_forwarding(server, tag)? } else { launch::prepare(server, tag)? };
     let mut args = connection_options(&dir, !launch.env.is_empty());
     args.extend(launch.args.iter().cloned());
     args.push(REMOTE_SHELL.to_string());

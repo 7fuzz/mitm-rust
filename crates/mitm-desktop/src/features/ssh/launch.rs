@@ -1,7 +1,7 @@
 //! Turns a stored server into an `ssh` command line. Guards live as long as the `Launch`, so the owner keeps it
 //! next to the session.
 use super::keyfile::KeyFile;
-use super::store::Server;
+use super::store::{Forward, Server};
 use dbviewer_core::{Askpass, SECRET_ENV};
 
 pub struct Launch {
@@ -56,6 +56,28 @@ fn expand_home(path: &str, home: Option<std::ffi::OsString>) -> std::path::PathB
 }
 
 pub fn prepare(server: &Server, askpass_tag: u16) -> Result<Launch, String> {
+    prepare_with(server, askpass_tag, false)
+}
+
+/// Like `prepare`, and the server's key forwarding applies when it is switched on.
+pub fn prepare_forwarding(server: &Server, askpass_tag: u16) -> Result<Launch, String> {
+    prepare_with(server, askpass_tag, true)
+}
+
+/// `ForwardAgent` takes a socket path, so the app's agent is forwarded while the login still uses whatever agent and
+/// key it did before.
+fn forward_option(server: &Server) -> Result<Option<String>, String> {
+    match server.forward {
+        Forward::Off => Ok(None),
+        Forward::System => Ok(Some("ForwardAgent=yes".into())),
+        Forward::App => {
+            let key = server.forward_material.as_ref().ok_or_else(|| format!("Forward key \"{}\" does not exist", server.forward_key))?;
+            Ok(Some(format!("ForwardAgent={}", super::keyagent::socket_for(key)?.display())))
+        }
+    }
+}
+
+fn prepare_with(server: &Server, askpass_tag: u16, forward: bool) -> Result<Launch, String> {
     let key = if server.key_path.is_empty() && !server.private_key.is_empty() {
         Some(KeyFile::write(&server.private_key)?)
     } else {
@@ -74,6 +96,9 @@ pub fn prepare(server: &Server, askpass_tag: u16) -> Result<Launch, String> {
     }
     if let Some(identity) = identity {
         args.extend(["-i".into(), identity, "-o".into(), "IdentitiesOnly=yes".into()]);
+    }
+    if let Some(option) = forward.then(|| forward_option(server)).transpose()?.flatten() {
+        args.extend(["-o".into(), option]);
     }
     args.push(if server.user.is_empty() { server.host.clone() } else { format!("{}@{}", server.user, server.host) });
 
@@ -130,6 +155,23 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "KEY\n");
         drop(launch);
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn forwarding_is_added_only_where_asked_for_and_only_when_switched_on() {
+        let system = Server { forward: Forward::System, ..server() };
+        assert!(has_pair(&prepare_forwarding(&system, 1).unwrap().args, "-o", "ForwardAgent=yes"));
+        assert!(!prepare(&system, 1).unwrap().args.iter().any(|a| a.starts_with("ForwardAgent")));
+        assert!(!prepare_forwarding(&server(), 1).unwrap().args.iter().any(|a| a.starts_with("ForwardAgent")));
+        assert_eq!(prepare_forwarding(&system, 1).unwrap().args.last().unwrap(), "10.0.0.5");
+    }
+
+    #[test]
+    fn an_app_key_that_does_not_exist_stops_the_launch_with_its_name() {
+        let app = Server { forward: Forward::App, forward_key: "dev-pull".into(), ..server() };
+        let error = prepare_forwarding(&app, 1).err().unwrap();
+        assert!(error.contains("dev-pull"), "{error}");
+        assert!(prepare(&app, 1).is_ok());
     }
 
     #[test]
