@@ -83,6 +83,8 @@ pub struct SshState {
     pub prefs: SshPrefs,
     allow_input: String,
     allow_error: Option<String>,
+    tunnels: tunnel_run::Tunnels,
+    tunnels_auto_started: bool,
 }
 
 fn tab_id(session: u64, server: &str) -> String {
@@ -93,6 +95,7 @@ fn tab_id(session: u64, server: &str) -> String {
 pub fn show(ui: &mut egui::Ui, state: &mut SshState, db: &Db, on_unlock: impl FnOnce()) {
     state.load(db);
     state.connect_pending(ui.ctx());
+    state.auto_start_tunnels(ui.ctx());
     egui::Panel::left("ssh_sidebar")
         .resizable(true)
         .default_size(240.0)
@@ -212,6 +215,19 @@ impl SshState {
     fn reload(&mut self, db: &Db) {
         self.loaded = false;
         self.load(db);
+        self.tunnels.reconcile(&self.servers);
+    }
+
+    /// Once per run, as soon as the servers are readable.
+    fn auto_start_tunnels(&mut self, ctx: &egui::Context) {
+        if !self.loaded || std::mem::replace(&mut self.tunnels_auto_started, true) {
+            return;
+        }
+        for server in &self.servers {
+            for tunnel in server.tunnels.iter().filter(|t| t.auto_start) {
+                self.tunnels.start(server, tunnel, ctx);
+            }
+        }
     }
 
     fn open(&mut self, ctx: &egui::Context, server: &Server) {
@@ -461,7 +477,9 @@ impl SshState {
         match outcome {
             Some(true) => {
                 let (previous, server) = self.form.take().expect("form present").finish();
-                match store::save_server(db, previous.as_deref(), &server) {
+                let others: Vec<Server> = self.servers.iter().filter(|s| previous.as_deref().is_none_or(|p| !s.name.eq_ignore_ascii_case(p))).cloned().collect();
+                let saved = tunnel::validate(&server, &others).and_then(|()| store::save_server(db, previous.as_deref(), &server));
+                match saved {
                     Ok(()) => {
                         self.apply_sudo_password(previous.as_deref().unwrap_or(&server.name), &server.sudo_password);
                         self.reload(db);
@@ -520,6 +538,22 @@ mod tests {
         let first = launch::prepare(&server, next_launch_tag()).unwrap();
         let second = launch::prepare(&server, next_launch_tag()).unwrap();
         drop((first, second));
+    }
+
+    #[test]
+    fn the_sidebar_lists_tunnels_and_a_failed_one_shows_its_reason() {
+        let (db, dir) = temp_db();
+        let tunnel = tunnel::Tunnel { name: "minio".into(), local_port: 1, remote_port: 9001, scheme: tunnel::Scheme::Http, ..Default::default() };
+        store::save_server(&db, None, &Server { name: "web".into(), host: "h".into(), tunnels: vec![tunnel.clone()], ..Server::default() }).unwrap();
+        let ctx = egui::Context::default();
+        let mut state = SshState::default();
+        frame(&ctx, &mut state, &db, 100.0);
+        assert_eq!(state.servers[0].tunnels, vec![tunnel.clone()]);
+        state.tunnels.start(&state.servers[0].clone(), &tunnel, &ctx);
+        frame(&ctx, &mut state, &db, 100.0);
+        state.tunnels.stop("web", "minio");
+        frame(&ctx, &mut state, &db, 100.0);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

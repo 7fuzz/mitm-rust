@@ -1,6 +1,7 @@
 use egui::RichText;
 
 use super::store::Server;
+use super::tunnel::{Scheme, Tunnel};
 
 pub struct ServerForm {
     previous: Option<String>,
@@ -69,6 +70,7 @@ impl ServerForm {
             ui.add(egui::TextEdit::singleline(&mut self.tags).hint_text("comma separated"));
             ui.end_row();
         });
+        self.tunnels(ui);
         if !self.server.key_path.is_empty() && !self.server.private_key.is_empty() {
             ui.label(RichText::new("The key file is used; the pasted key is ignored.").weak().small());
         }
@@ -91,11 +93,46 @@ impl ServerForm {
         outcome
     }
 
+    fn tunnels(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Tunnels").strong());
+            if ui.small_button("Add").clicked() {
+                self.server.tunnels.push(Tunnel::default());
+            }
+        });
+        let mut remove = None;
+        for (index, tunnel) in self.server.tunnels.iter_mut().enumerate() {
+            ui.horizontal(|ui| {
+                ui.add(egui::TextEdit::singleline(&mut tunnel.name).hint_text("name").desired_width(90.0));
+                ui.add(egui::DragValue::new(&mut tunnel.local_port).range(0..=65535).speed(0.0).prefix("local "));
+                ui.add(egui::TextEdit::singleline(&mut tunnel.remote_host).hint_text("remote host").desired_width(90.0));
+                ui.add(egui::DragValue::new(&mut tunnel.remote_port).range(0..=65535).speed(0.0).prefix("remote "));
+                egui::ComboBox::from_id_salt(("ssh_tunnel_scheme", index)).width(60.0).selected_text(tunnel.scheme.label()).show_ui(ui, |ui| {
+                    for scheme in Scheme::ALL {
+                        ui.selectable_value(&mut tunnel.scheme, scheme, scheme.label());
+                    }
+                });
+                ui.checkbox(&mut tunnel.auto_start, "Auto");
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(index);
+                }
+            });
+        }
+        if let Some(index) = remove {
+            self.server.tunnels.remove(index);
+        }
+    }
+
     pub fn finish(mut self) -> (Option<String>, Server) {
         self.server.port = self.port.trim().parse().ok();
         self.server.tags = self.tags.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
         self.server.name = self.server.name.trim().to_string();
         self.server.host = self.server.host.trim().to_string();
+        for tunnel in &mut self.server.tunnels {
+            tunnel.name = tunnel.name.trim().to_string();
+            tunnel.remote_host = tunnel.remote_host.trim().to_string();
+        }
         (self.previous, self.server)
     }
 }

@@ -4,6 +4,8 @@ use mitm_core::db::Db;
 
 use super::form::ServerForm;
 use super::store::{self, Server};
+use super::tunnel::Tunnel;
+use super::tunnel_run::Status;
 use super::SshState;
 use crate::ui::icons;
 use crate::widgets::button::icon_button;
@@ -11,6 +13,13 @@ use crate::widgets::search::search_field;
 
 const ROW_HEIGHT: f32 = 24.0;
 const ACTIONS_WIDTH: f32 = 48.0;
+
+enum TunnelAction {
+    Start(String, String),
+    Stop(String, String),
+    Open(String),
+    Copy(String),
+}
 
 enum Action {
     Open(Server),
@@ -40,6 +49,22 @@ impl SshState {
             ui.label(RichText::new("No servers yet").weak().small());
             return;
         }
+        if self.servers.iter().any(|s| !s.tunnels.is_empty()) {
+            let mut picked = None;
+            egui::Panel::bottom("ssh_tunnels").resizable(true).default_size(110.0).show(ui, |ui| picked = self.tunnel_list(ui));
+            match picked {
+                Some(TunnelAction::Start(server, tunnel)) => {
+                    let found = self.servers.iter().find(|s| s.name == server).and_then(|s| s.tunnels.iter().find(|t| t.name == tunnel).map(|t| (s, t)));
+                    if let Some((server, tunnel)) = found {
+                        self.tunnels.start(server, tunnel, ui.ctx());
+                    }
+                }
+                Some(TunnelAction::Stop(server, tunnel)) => self.tunnels.stop(&server, &tunnel),
+                Some(TunnelAction::Open(url)) => ui.ctx().open_url(egui::OpenUrl::new_tab(url)),
+                Some(TunnelAction::Copy(url)) => ui.ctx().copy_text(url),
+                None => {}
+            }
+        }
         let filter = self.filter.trim().to_lowercase();
         let mut action = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -61,6 +86,23 @@ impl SshState {
             }
             None => {}
         }
+    }
+
+    fn tunnel_list(&self, ui: &mut egui::Ui) -> Option<TunnelAction> {
+        let mut action = None;
+        ui.add_space(4.0);
+        ui.label(RichText::new("Tunnels").strong());
+        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+            for server in &self.servers {
+                for tunnel in &server.tunnels {
+                    let status = self.tunnels.status(&server.name, &tunnel.name);
+                    if let Some(picked) = tunnel_row(ui, server, tunnel, status.as_ref()) {
+                        action = Some(picked);
+                    }
+                }
+            }
+        });
+        action
     }
 
     fn unlock_form(&mut self, ui: &mut egui::Ui, db: &Db) {
@@ -96,6 +138,46 @@ fn matches(server: &Server, filter: &str) -> bool {
         || server.name.to_lowercase().contains(filter)
         || server.host.to_lowercase().contains(filter)
         || server.tags.iter().any(|t| t.to_lowercase().contains(filter))
+}
+
+fn tunnel_row(ui: &mut egui::Ui, server: &Server, tunnel: &Tunnel, status: Option<&Status>) -> Option<TunnelAction> {
+    use crate::ui::theme::Tone;
+    let mut action = None;
+    let colour = match status {
+        Some(Status::Up) => Tone::Success.color(ui.visuals()),
+        Some(Status::Failed(_)) => ui.visuals().error_fg_color,
+        Some(Status::Connecting) => Tone::Warn.color(ui.visuals()),
+        None => ui.visuals().weak_text_color(),
+    };
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("●").color(colour));
+        let name = ui.label(format!("{} / {}", server.name, tunnel.name));
+        ui.label(RichText::new(format!(":{}", tunnel.local_port)).weak().small());
+        if let Some(Status::Failed(reason)) = status {
+            name.on_hover_text(reason);
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if status.is_some() {
+                if icon_button(ui, icons::STOP, "Stop").clicked() {
+                    action = Some(TunnelAction::Stop(server.name.clone(), tunnel.name.clone()));
+                }
+            } else if icon_button(ui, icons::PLAY, "Start").clicked() {
+                action = Some(TunnelAction::Start(server.name.clone(), tunnel.name.clone()));
+            }
+            if let Some(url) = tunnel.url() {
+                if icon_button(ui, icons::COPY, "Copy URL").clicked() {
+                    action = Some(TunnelAction::Copy(url.clone()));
+                }
+                if icon_button(ui, icons::ARROW_SQUARE_OUT, "Open").clicked() {
+                    action = Some(TunnelAction::Open(url));
+                }
+            }
+        });
+    });
+    if let Some(Status::Failed(reason)) = status {
+        ui.label(RichText::new(reason).small().color(ui.visuals().error_fg_color));
+    }
+    action
 }
 
 /// The actions sit in a fixed-width strip, so the row never depends on its content's width.
