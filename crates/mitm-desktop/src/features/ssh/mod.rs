@@ -420,19 +420,33 @@ impl SshState {
 
     fn save_sudo_passwords(&mut self, db: &Db) {
         let mut saved = false;
+        let mut updates = Vec::new();
         for open in &mut self.sessions {
             let Some(password) = open.runs.take_sudo_to_save() else { continue };
             open.server.sudo_password = password;
-            if let Some(exec) = &open.exec {
-                exec.set_sudo_password(&open.server.sudo_password);
-            }
             match store::save_server(db, Some(&open.server.name), &open.server) {
-                Ok(()) => saved = true,
+                Ok(()) => {
+                    saved = true;
+                    updates.push((open.server.name.clone(), open.server.sudo_password.clone()));
+                }
                 Err(e) => self.error = Some(e),
             }
         }
+        for (name, password) in &updates {
+            self.apply_sudo_password(name, password);
+        }
         if saved {
             self.reload(db);
+        }
+    }
+
+    /// Every open tab of the server and its agent executor works from its own copy, so a saved password has to reach all of them.
+    fn apply_sudo_password(&mut self, server: &str, password: &str) {
+        for open in self.sessions.iter_mut().filter(|s| s.server.name.eq_ignore_ascii_case(server)) {
+            open.server.sudo_password = password.to_string();
+            if let Some(exec) = &open.exec {
+                exec.set_sudo_password(password);
+            }
         }
     }
 
@@ -446,7 +460,10 @@ impl SshState {
             Some(true) => {
                 let (previous, server) = self.form.take().expect("form present").finish();
                 match store::save_server(db, previous.as_deref(), &server) {
-                    Ok(()) => self.reload(db),
+                    Ok(()) => {
+                        self.apply_sudo_password(previous.as_deref().unwrap_or(&server.name), &server.sudo_password);
+                        self.reload(db);
+                    }
                     Err(e) => {
                         self.error = Some(e);
                         self.form = Some(ServerForm::new(previous, server));

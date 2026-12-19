@@ -422,49 +422,18 @@ impl RunPanel {
 
     pub fn show(&mut self, ui: &mut egui::Ui, server: &Server, refused: &[JournalEntry], keys: &[KeyEvent], access: impl FnOnce(&mut egui::Ui)) {
         let busy = self.runs.iter().any(Run::running);
-        let input_id = ui.make_persistent_id("ssh_run_input");
-        let submit = ui.memory(|m| m.has_focus(input_id)) && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
-        ui.add_space(4.0);
-        ui.horizontal(|ui| {
-            let ready = !busy && !self.input.trim().is_empty();
-            if ui.add_enabled(ready, egui::Button::new("Run")).on_hover_text("Ctrl+Enter").clicked() || (submit && ready) {
-                self.run(ui.ctx(), server);
-            }
-            if busy && ui.button("Stop").clicked() {
-                self.shell.kill();
-            }
-            if self.shell.has_sudo() {
-                if ui.button("Forget sudo").on_hover_text("Drop the stored sudo password from the shell").clicked() {
-                    self.shell.forget_sudo();
-                }
-            } else if ui.button("Sudo").on_hover_text("Save the sudo password on this server; the block and the agent use it without asking").clicked() {
-                self.sudo_ask = Some(SudoPrompt { block: String::new(), password: String::new(), reveal: false, focused: false });
-            }
-            if self.shell.exists() && ui.button("New shell").on_hover_text("Forget functions, variables and the working directory").clicked() {
-                self.shell.kill();
-            }
-            if let Some(error) = &self.error {
-                ui.colored_label(ui.visuals().error_fg_color, error);
-            }
-        });
-        egui::ScrollArea::vertical().id_salt("ssh_run_input_scroll").max_height(INPUT_MAX_HEIGHT).show(ui, |ui| {
-            ui.add(
-                egui::TextEdit::multiline(&mut self.input)
-                    .id(input_id)
-                    .font(egui::TextStyle::Monospace)
-                    .hint_text("Commands")
-                    .desired_rows(4)
-                    .desired_width(f32::INFINITY),
-            );
-        });
-        self.sudo_window(ui.ctx(), server);
-        ui.separator();
         let agent_unseen = self.runs.iter().filter(|r| r.agent.is_some() && !self.seen.contains(&r.serial)).count();
+        ui.add_space(4.0);
         ui.horizontal(|ui| {
             ui.selectable_value(&mut self.view, View::You, "You");
             ui.selectable_value(&mut self.view, View::Agent, if agent_unseen > 0 { format!("Agent ({agent_unseen} new)") } else { "Agent".into() });
             ui.selectable_value(&mut self.view, View::Access, "Access");
         });
+        if self.view == View::You {
+            self.command_block(ui, server, busy);
+        }
+        self.sudo_window(ui.ctx(), server);
+        ui.separator();
         if self.view == View::Access {
             access(ui);
             return;
@@ -511,6 +480,44 @@ impl RunPanel {
         if let Some(block) = reuse {
             self.input = block;
         }
+    }
+
+    fn command_block(&mut self, ui: &mut egui::Ui, server: &Server, busy: bool) {
+        let input_id = ui.make_persistent_id("ssh_run_input");
+        let submit = ui.memory(|m| m.has_focus(input_id)) && ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Enter));
+        ui.horizontal(|ui| {
+            let ready = !busy && !self.input.trim().is_empty();
+            if ui.add_enabled(ready, egui::Button::new("Run")).on_hover_text("Ctrl+Enter").clicked() || (submit && ready) {
+                self.run(ui.ctx(), server);
+            }
+            if busy && ui.button("Stop").clicked() {
+                self.shell.kill();
+            }
+            if server.sudo_password.is_empty() {
+                if ui.button("Sudo").on_hover_text("Save the sudo password on this server; the block and the agent use it without asking").clicked() {
+                    self.sudo_ask = Some(SudoPrompt { block: String::new(), password: String::new(), reveal: false, focused: false });
+                }
+            } else if ui.button("Forget sudo").on_hover_text("Remove the sudo password saved on this server").clicked() {
+                self.shell.forget_sudo();
+                self.sudo_to_save = Some(String::new());
+            }
+            if self.shell.exists() && ui.button("New shell").on_hover_text("Forget functions, variables and the working directory").clicked() {
+                self.shell.kill();
+            }
+            if let Some(error) = &self.error {
+                ui.colored_label(ui.visuals().error_fg_color, error);
+            }
+        });
+        egui::ScrollArea::vertical().id_salt("ssh_run_input_scroll").max_height(INPUT_MAX_HEIGHT).show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut self.input)
+                    .id(input_id)
+                    .font(egui::TextStyle::Monospace)
+                    .hint_text("Commands")
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY),
+            );
+        });
     }
 
     fn run(&mut self, ctx: &egui::Context, server: &Server) {

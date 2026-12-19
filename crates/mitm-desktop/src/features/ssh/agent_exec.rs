@@ -62,30 +62,34 @@ impl TabExec {
     }
 
     async fn with_sudo(&self, agent: &str, command: &str, timeout: Duration) -> Result<RunOutput, ExecError> {
-        match self.attempt(agent, command, None, timeout).await {
-            Err(ExecError::SudoNeedsPassword) if !self.shell.has_sudo() => {
-                let Some(mut password) = self.password_for(command).await else { return Err(ExecError::SudoNeedsPassword) };
-                let result = self.attempt(agent, command, Some(&password), timeout).await;
-                password.zeroize();
-                if result == Err(ExecError::SudoNeedsPassword) {
-                    self.shell.forget_sudo();
-                }
-                result
-            }
-            Err(ExecError::SudoNeedsPassword) => {
-                self.shell.forget_sudo();
-                Err(ExecError::SudoNeedsPassword)
-            }
-            other => other,
+        let first = self.attempt(agent, command, None, timeout).await;
+        if first != Err(ExecError::SudoNeedsPassword) {
+            return first;
         }
+        let had_password = self.shell.has_sudo();
+        self.shell.forget_sudo();
+        if !had_password {
+            if let Some(mut saved) = self.saved_password() {
+                let result = self.attempt(agent, command, Some(&saved), timeout).await;
+                saved.zeroize();
+                if result != Err(ExecError::SudoNeedsPassword) {
+                    return result;
+                }
+                self.shell.forget_sudo();
+            }
+        }
+        let Some(mut password) = self.ask_password(command).await else { return Err(ExecError::SudoNeedsPassword) };
+        let result = self.attempt(agent, command, Some(&password), timeout).await;
+        password.zeroize();
+        if result == Err(ExecError::SudoNeedsPassword) {
+            self.shell.forget_sudo();
+        }
+        result
     }
 
-    async fn password_for(&self, command: &str) -> Option<String> {
+    fn saved_password(&self) -> Option<String> {
         let saved = self.sudo_password.lock().unwrap().clone();
-        if saved.is_empty() {
-            return self.ask_password(command).await;
-        }
-        Some(saved)
+        (!saved.is_empty()).then_some(saved)
     }
 
     async fn ask_password(&self, command: &str) -> Option<String> {
