@@ -1,6 +1,7 @@
 //! Servers are credential entries in the `ssh` vault, so their keys and passphrases are encrypted with the rest of
 //! the credentials.
 use mitm_core::credentials::{self, Credential, Field, FieldKind};
+use super::tunnel::{self, Tunnel};
 use mitm_core::db::Db;
 
 pub const VAULT: &str = "ssh";
@@ -16,6 +17,7 @@ pub struct Server {
     pub sudo_password: String,
     pub key_path: String,
     pub tags: Vec<String>,
+    pub tunnels: Vec<Tunnel>,
 }
 
 fn text(key: &str, value: impl ToString) -> Field {
@@ -35,6 +37,7 @@ fn fields_for(server: &Server) -> Vec<Field> {
         secret("passphrase", &server.passphrase),
         secret("sudo_password", &server.sudo_password),
         text("key_path", &server.key_path),
+        text("tunnels", tunnel::to_json(&server.tunnels)),
     ]
 }
 
@@ -54,6 +57,7 @@ fn server_from(credential: &Credential) -> Option<Server> {
         sudo_password: get("sudo_password"),
         key_path: get("key_path"),
         tags: credential.tags.clone(),
+        tunnels: tunnel::from_json(&get("tunnels")),
     })
 }
 
@@ -114,7 +118,7 @@ pub fn delete_server(db: &Db, name: &str) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+use super::*;
 
     fn temp_db() -> (Db, std::path::PathBuf) {
         let dir = std::env::temp_dir().join(format!("mitm-ssh-store-{}", uuid::Uuid::new_v4()));
@@ -135,6 +139,7 @@ mod tests {
             sudo_password: "s3cret".into(),
             key_path: "/home/me/.ssh/id_ed25519".into(),
             tags: vec!["prod".into(), "web".into()],
+            tunnels: vec![Tunnel { name: "minio".into(), local_port: 9001, remote_port: 9001, ..Tunnel::default() }],
         }
     }
 

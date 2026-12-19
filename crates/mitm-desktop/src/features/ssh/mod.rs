@@ -12,6 +12,7 @@ mod prefs;
 mod run;
 mod sidebar;
 pub mod store;
+pub mod tunnel;
 
 use egui::{Align, Layout, RichText};
 use std::sync::Arc;
