@@ -34,8 +34,6 @@ pub struct Tunnel {
     pub remote_port: u16,
     #[serde(default)]
     pub scheme: Scheme,
-    #[serde(default)]
-    pub auto_start: bool,
 }
 
 fn loopback() -> String {
@@ -44,7 +42,7 @@ fn loopback() -> String {
 
 impl Default for Tunnel {
     fn default() -> Self {
-        Self { name: String::new(), local_port: 0, remote_host: loopback(), remote_port: 0, scheme: Scheme::None, auto_start: false }
+        Self { name: String::new(), local_port: 0, remote_host: loopback(), remote_port: 0, scheme: Scheme::None }
     }
 }
 
@@ -115,10 +113,16 @@ mod tests {
 
     #[test]
     fn json_round_trips_and_garbage_means_none() {
-        let list = vec![tunnel("a", 1000), Tunnel { auto_start: true, ..tunnel("b", 1001) }];
+        let list = vec![tunnel("a", 1000), Tunnel { scheme: Scheme::Http, ..tunnel("b", 1001) }];
         assert_eq!(from_json(&to_json(&list)), list);
         assert_eq!(to_json(&[]), "");
         assert!(from_json("not json").is_empty());
+    }
+
+    #[test]
+    fn saved_tunnels_from_before_auto_start_was_removed_still_load() {
+        let parsed = from_json(r#"[{"name":"m","local_port":9001,"remote_port":9001,"auto_start":true}]"#);
+        assert_eq!(parsed.len(), 1);
     }
 
     #[test]

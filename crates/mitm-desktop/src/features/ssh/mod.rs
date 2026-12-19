@@ -94,7 +94,6 @@ pub struct SshState {
     allow_input: String,
     allow_error: Option<String>,
     tunnels: tunnel_run::Tunnels,
-    tunnels_auto_started: bool,
 }
 
 fn tab_id(session: u64, server: &str) -> String {
@@ -105,7 +104,6 @@ fn tab_id(session: u64, server: &str) -> String {
 pub fn show(ui: &mut egui::Ui, state: &mut SshState, db: &Db, on_unlock: impl FnOnce()) {
     state.load(db);
     state.connect_pending(ui.ctx());
-    state.auto_start_tunnels(ui.ctx());
     egui::Panel::left("ssh_sidebar")
         .resizable(true)
         .default_size(240.0)
@@ -244,18 +242,6 @@ impl SshState {
 
     fn key_names(&self) -> Vec<String> {
         self.keys.iter().map(|k| k.name.clone()).collect()
-    }
-
-    /// Once per run, as soon as the servers are readable.
-    fn auto_start_tunnels(&mut self, ctx: &egui::Context) {
-        if !self.loaded || std::mem::replace(&mut self.tunnels_auto_started, true) {
-            return;
-        }
-        for server in &self.servers {
-            for tunnel in server.tunnels.iter().filter(|t| t.auto_start) {
-                self.tunnels.start(server, tunnel, ctx);
-            }
-        }
     }
 
     fn open(&mut self, ctx: &egui::Context, server: &Server) {

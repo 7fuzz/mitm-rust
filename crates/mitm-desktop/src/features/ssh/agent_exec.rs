@@ -18,7 +18,6 @@ const POLL_EVERY: Duration = Duration::from_millis(20);
 
 pub struct TabExec {
     tab: String,
-    server: Server,
     sudo_password: Mutex<String>,
     shell: SharedShell,
     ctx: egui::Context,
@@ -31,7 +30,7 @@ pub struct TabExec {
 
 impl TabExec {
     pub fn new(tab: String, server: Server, shell: SharedShell, ctx: egui::Context, events: mpsc::UnboundedSender<UiEvent>) -> Arc<Self> {
-        Arc::new(Self { tab, sudo_password: Mutex::new(server.sudo_password.clone()), server, shell, ctx, events, gate: Default::default(), ended: AtomicBool::new(false), current: Mutex::new(None) })
+        Arc::new(Self { tab, sudo_password: Mutex::new(server.sudo_password.clone()), shell, ctx, events, gate: Default::default(), ended: AtomicBool::new(false), current: Mutex::new(None) })
     }
 
     pub fn set_ended(&self, ended: bool) {
@@ -106,7 +105,7 @@ impl TabExec {
         };
         let (mut run, events) = Run::new(0, command.to_string());
         run.agent = Some(agent.to_string());
-        self.shell.submit(&self.server, &self.ctx, &payload, events).map_err(ExecError::Disconnected)?;
+        self.shell.submit_existing(&payload, events).map_err(ExecError::Disconnected)?;
         if password.is_some() {
             self.shell.mark_sudo();
         }

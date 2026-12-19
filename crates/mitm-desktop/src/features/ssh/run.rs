@@ -249,6 +249,29 @@ impl SharedShell {
         slot.as_mut().expect("shell started").submit(block, events)
     }
 
+    /// For callers that must not open a connection themselves: it fails when the shell is not already running.
+    pub(super) fn submit_existing(&self, block: &str, events: mpsc::Sender<Event>) -> Result<(), String> {
+        let mut slot = self.0.lock().unwrap();
+        match slot.as_mut().filter(|s| s.alive()) {
+            Some(shell) => shell.submit(block, events),
+            None => Err(NOT_CONNECTED.into()),
+        }
+    }
+
+    /// Opens the connection without running anything; only the user's own action calls this.
+    pub(super) fn connect(&self, server: &Server, ctx: &egui::Context) -> Result<(), String> {
+        let mut slot = self.0.lock().unwrap();
+        if !slot.as_ref().is_some_and(RunShell::alive) {
+            let (command, launch) = command_for(server)?;
+            *slot = Some(RunShell::spawn(command, launch, ctx)?);
+        }
+        Ok(())
+    }
+
+    pub(super) fn connected(&self) -> bool {
+        self.0.lock().unwrap().as_ref().is_some_and(RunShell::alive)
+    }
+
     pub fn exists(&self) -> bool {
         self.0.lock().unwrap().is_some()
     }
@@ -327,6 +350,9 @@ fn connection_options(control_dir: &Path, interactive_auth: bool) -> Vec<String>
     }
     options
 }
+
+/// What the agent is told when it asks to run before the user has opened the connection.
+pub(super) const NOT_CONNECTED: &str = "The run connection is not open. The user opens it with Connect in the Run panel; an agent never opens connections.";
 
 pub(super) fn command_for(server: &Server) -> Result<(Command, Launch), String> {
     let dir = runtime_dir();
@@ -429,6 +455,11 @@ impl RunPanel {
             ui.selectable_value(&mut self.view, View::You, "You");
             ui.selectable_value(&mut self.view, View::Agent, if agent_unseen > 0 { format!("Agent ({agent_unseen} new)") } else { "Agent".into() });
             ui.selectable_value(&mut self.view, View::Access, "Access");
+            if !self.shell.connected() && ui.small_button("Connect").on_hover_text("Open the run connection; the AI agent can only run once it is open").clicked() {
+                if let Err(e) = self.shell.connect(server, ui.ctx()) {
+                    self.error = Some(e);
+                }
+            }
         });
         if self.view == View::You {
             self.command_block(ui, server, busy);

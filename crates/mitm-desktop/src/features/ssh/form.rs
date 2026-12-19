@@ -140,7 +140,6 @@ impl ServerForm {
                         ui.selectable_value(&mut tunnel.scheme, scheme, scheme.label());
                     }
                 });
-                ui.checkbox(&mut tunnel.auto_start, "Auto");
                 if ui.small_button("Remove").clicked() {
                     remove = Some(index);
                 }

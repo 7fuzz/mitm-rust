@@ -41,6 +41,26 @@ fn fake_sudo_rig() -> Rig {
     rig_with(command, Some(dir))
 }
 
+#[tokio::test]
+async fn an_agent_never_opens_the_connection_itself() {
+    let ctx = egui::Context::default();
+    let shell = SharedShell::default();
+    let (sender, _events) = mpsc::unbounded_channel();
+    let exec = TabExec::new("ssh:web#0".into(), Server { name: "web".into(), host: "h".into(), ..Server::default() }, shell.clone(), ctx, sender);
+    let result = exec.run("claude", "uptime", Duration::from_secs(5)).await;
+    assert_eq!(result, Err(ExecError::Disconnected(crate::features::ssh::run::NOT_CONNECTED.into())));
+    assert!(!shell.exists());
+}
+
+#[tokio::test]
+async fn a_connection_the_user_closed_is_not_reopened_by_the_agent() {
+    let rig = rig();
+    rig.exec.shell().kill();
+    let result = rig.exec.run("claude", "uptime", Duration::from_secs(5)).await;
+    assert_eq!(result, Err(ExecError::Disconnected(crate::features::ssh::run::NOT_CONNECTED.into())));
+    assert!(!rig.exec.shell().exists());
+}
+
 const WAIT: Duration = Duration::from_secs(20);
 
 /// Answers every sudo question with `password`, or declines when it is `None`.
