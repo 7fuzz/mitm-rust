@@ -215,7 +215,7 @@ fn table_ui(ui: &mut egui::Ui, id: TabId, b: &mut Browser, read_only: bool, cmds
             }
         }
         if let Some(column) = action.sort_by {
-            b.filter.sort = next_sort(b.filter.sort.take(), column);
+            b.filter.sort = next_sort(b.filter.sort.take(), column).or_else(|| dbviewer_core::default_sort(&b.columns));
             b.page = 0;
             reload = true;
         }
@@ -269,7 +269,7 @@ fn edit_access(b: &Browser, read_only: bool) -> EditAccess {
     }
 }
 
-/// Ascending, then descending, then unsorted.
+/// Ascending, then descending, then back to the table's default order.
 fn next_sort(current: Option<Sort>, column: String) -> Option<Sort> {
     match current {
         Some(s) if s.column == column && s.descending => None,

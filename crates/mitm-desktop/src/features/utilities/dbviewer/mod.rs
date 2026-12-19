@@ -554,6 +554,9 @@ impl App {
                             if !r.columns.is_empty() {
                                 browser.columns = r.columns.clone();
                             }
+                            if browser.filter.sort.is_none() {
+                                browser.filter.sort = dbviewer_core::default_sort(&browser.columns);
+                            }
                             browser.result = Some(r);
                         }
                         Err(e) => self.error = Some(e),

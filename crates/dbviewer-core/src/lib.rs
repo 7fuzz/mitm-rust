@@ -14,7 +14,7 @@ pub use complete::{complete, Completion, Kind, Schema, Suggestion};
 pub use edit::Assignment;
 pub use engine::Engine;
 pub use foreign::{display_columns, row_label, ForeignKey};
-pub use filter::{Condition, Filter, Join, Op, Sort};
+pub use filter::{default_sort, Condition, Filter, Join, Op, Sort};
 pub use profile::{Profile, SshConfig};
 pub use saved::{upsert, SavedQuery};
 pub use tunnel::{Askpass, SECRET_ENV};
