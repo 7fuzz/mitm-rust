@@ -13,6 +13,7 @@ mod run;
 mod sidebar;
 pub mod store;
 pub mod tunnel;
+mod tunnel_run;
 
 use egui::{Align, Layout, RichText};
 use std::sync::Arc;
