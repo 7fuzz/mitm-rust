@@ -20,6 +20,7 @@ use super::launch::{self, Launch};
 
 use super::store::Server;
 use super::transfer::Target;
+use super::transfer_form::TransferForm;
 use crate::ui::icons;
 use crate::ui::theme::Tone;
 use crate::widgets::button::icon_button;
@@ -430,6 +431,7 @@ pub struct RunPanel {
     seen: std::collections::HashSet<u64>,
     sudo_ask: Option<SudoPrompt>,
     sudo_to_save: Option<String>,
+    copy_form: TransferForm,
 }
 
 struct SudoPrompt {
@@ -477,6 +479,7 @@ impl RunPanel {
             self.command_block(ui, server, busy);
         }
         self.sudo_window(ui.ctx(), server);
+        self.copy_form.show(ui.ctx(), &self.shell);
         ui.separator();
         if self.view == View::Access {
             access(ui);
@@ -544,6 +547,9 @@ impl RunPanel {
             } else if ui.button("Forget sudo").on_hover_text("Remove the sudo password saved on this server").clicked() {
                 self.shell.forget_sudo();
                 self.sudo_to_save = Some(String::new());
+            }
+            if ui.add_enabled(self.shell.connected(), egui::Button::new("Copy files")).on_hover_text("Upload or download over the open connection").clicked() {
+                self.copy_form.open = true;
             }
             if self.shell.exists() && ui.button("New shell").on_hover_text("Forget functions, variables and the working directory").clicked() {
                 self.shell.kill();

@@ -15,6 +15,7 @@ mod run;
 mod sidebar;
 pub mod store;
 mod transfer;
+mod transfer_form;
 pub mod tunnel;
 mod tunnel_run;
 
