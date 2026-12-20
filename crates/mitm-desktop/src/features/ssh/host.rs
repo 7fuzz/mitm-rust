@@ -45,6 +45,13 @@ impl AgentHost for Bridge {
         })
     }
 
+    fn can_transfer(&self, tab: &str) -> Result<(), ExecError> {
+        match self.registry.lock().unwrap().execs.get(tab) {
+            Some(exec) => exec.can_transfer(),
+            None => Err(ExecError::NoSuchTab),
+        }
+    }
+
     fn transfer(&self, tab: &str, transfer: Transfer, timeout: Duration) -> BoxFuture<Result<Transferred, ExecError>> {
         let exec = self.registry.lock().unwrap().execs.get(tab).cloned();
         Box::pin(async move {

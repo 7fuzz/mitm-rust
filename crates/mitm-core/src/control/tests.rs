@@ -183,6 +183,7 @@ mod agent {
     #[derive(Default)]
     struct FakeHost {
         approve: AtomicBool,
+        closed: AtomicBool,
     }
 
     impl AgentHost for FakeHost {
@@ -200,6 +201,13 @@ mod agent {
                 _ => Ok(RunOutput { text: "x".repeat(300 << 10), exit: Some(1), truncated: false }),
             };
             Box::pin(async move { result })
+        }
+
+        fn can_transfer(&self, _tab: &str) -> Result<(), ExecError> {
+            match self.closed.load(Ordering::Relaxed) {
+                true => Err(ExecError::Failed("The run connection is not open".into())),
+                false => Ok(()),
+            }
         }
 
         fn transfer(&self, _tab: &str, transfer: Transfer, _timeout: Duration) -> BoxFuture<Result<Transferred, ExecError>> {
@@ -360,6 +368,20 @@ mod agent {
         core.state.agent_grants.set_copies_preapproved("t1", true);
         core.state.agent_grants.allow("t1", "claude-code", PHRASE, None).unwrap();
         assert!(!core.state.agent_grants.copies_preapproved("t1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_copy_with_no_open_connection_is_refused_before_the_user_is_asked() {
+        let (core, mut client, dir, host) = setup().await;
+        core.state.agent_grants.set_mode("t1", Mode::Full).unwrap();
+        host.closed.store(true, Ordering::Relaxed);
+        host.approve.store(true, Ordering::Relaxed);
+        let reply = client.call("agent_transfer", transfer_params(PHRASE, "upload", "/srv/a.txt")).await;
+        assert!(error_of(&reply).starts_with("failed"));
+        assert_eq!(core.state.agent_grants.mode("t1"), Some(Mode::Full));
+        let outcomes: Vec<_> = core.state.agent_journal.recent(Some("t1"), 10).into_iter().map(|e| e.outcome).collect();
+        assert_eq!(outcomes, [Outcome::Failed]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

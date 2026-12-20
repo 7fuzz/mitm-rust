@@ -34,8 +34,8 @@ impl Target {
     }
 
     pub(super) fn check_args(&self) -> Vec<String> {
-        let mut args = vec!["-O".to_string(), "check".into()];
-        args.extend(self.reuse_options());
+        let path = format!("ControlPath={}/%C", self.control_dir.display());
+        let mut args = vec!["-O".to_string(), "check".into(), "-o".into(), path, "-o".into(), "BatchMode=yes".into()];
         args.extend(self.port.iter().flat_map(|p| ["-p".to_string(), p.to_string()]));
         args.push(self.destination.clone());
         args

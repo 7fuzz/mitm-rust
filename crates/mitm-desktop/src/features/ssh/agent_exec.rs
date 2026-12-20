@@ -50,6 +50,13 @@ impl TabExec {
         self.current.lock().unwrap().clone()
     }
 
+    pub fn can_transfer(&self) -> Result<(), ExecError> {
+        match self.shell.target() {
+            Some(_) if !self.ended.load(Ordering::Relaxed) => Ok(()),
+            _ => Err(ExecError::Failed(super::run::NOT_CONNECTED.into())),
+        }
+    }
+
     /// Rides on the connection the user opened; with none open it fails and opens nothing.
     pub async fn transfer(&self, transfer: Transfer, timeout: Duration) -> Result<Transferred, ExecError> {
         if self.ended.load(Ordering::Relaxed) {

@@ -169,6 +169,11 @@ pub async fn transfer(core: &MitmCore, params: &Value) -> Result<Value, String> 
     let mode = core.state.agent_grants.mode(tab);
     let timeout = params.get("timeout_ms").and_then(Value::as_u64).map_or(TRANSFER_TIMEOUT, Duration::from_millis).min(MAX_TRANSFER_TIMEOUT);
 
+    if let Err(error) = host.can_transfer(tab) {
+        let message = exec_code(&error);
+        record(core, tab, &agent, mode, &command, Outcome::Failed, &message, 0);
+        return Err(message);
+    }
     if mode == Some(Mode::ReadOnly) {
         let reason = "Transfers need the tab in Ask or Full mode";
         record(core, tab, &agent, mode, &command, Outcome::BlockedByMode, reason, 0);
