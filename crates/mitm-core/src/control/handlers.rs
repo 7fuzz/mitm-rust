@@ -23,6 +23,7 @@ pub async fn call(core: &MitmCore, method: &str, params: &Value) -> Result<Value
         }
         "agent_tabs" => crate::agent_control::agent_tabs(core),
         "agent_run" => crate::agent_control::agent_run(core, params).await,
+        "agent_transfer" => crate::agent_control::agent_transfer(core, params).await,
         "agent_history" => crate::agent_control::agent_history(core, params),
         other => Err(format!("Unknown method '{other}'")),
     }

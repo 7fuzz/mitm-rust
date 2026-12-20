@@ -175,7 +175,7 @@ mod agent {
     use std::sync::atomic::{AtomicBool, Ordering};
 
     use super::*;
-    use crate::agent_control::host::{AgentHost, BoxFuture, ConfirmRequest, ExecError, RunOutput, TabInfo};
+    use crate::agent_control::host::{AgentHost, BoxFuture, ConfirmRequest, ExecError, RunOutput, TabInfo, Transfer, Transferred};
     use crate::agent_control::{Mode, Outcome};
 
     const PHRASE: &str = "orchid-falcon-7";
@@ -198,6 +198,14 @@ mod agent {
                 "uptime" => Ok(RunOutput { text: "up 3 days\n".into(), exit: Some(0), truncated: false }),
                 "sleep" => Err(ExecError::TimedOut),
                 _ => Ok(RunOutput { text: "x".repeat(300 << 10), exit: Some(1), truncated: false }),
+            };
+            Box::pin(async move { result })
+        }
+
+        fn transfer(&self, _tab: &str, transfer: Transfer, _timeout: Duration) -> BoxFuture<Result<Transferred, ExecError>> {
+            let result = match transfer.remote.as_str() {
+                "/missing" => Err(ExecError::Failed("No such file".into())),
+                _ => Ok(Transferred { local: "/dl/file".into(), remote: transfer.remote.clone() }),
             };
             Box::pin(async move { result })
         }
@@ -299,6 +307,47 @@ mod agent {
         assert_eq!(approved["result"]["exit"], 1);
         let outcomes: Vec<_> = core.state.agent_journal.recent(Some("t1"), 10).into_iter().map(|e| e.outcome).collect();
         assert_eq!(outcomes, [Outcome::Ran, Outcome::RejectedByUser, Outcome::ApprovedByUser]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn transfer_params(passphrase: &str, direction: &str, remote: &str) -> Value {
+        json!({ "tab": "t1", "passphrase": passphrase, "direction": direction, "local": "/home/me/a.txt", "remote": remote })
+    }
+
+    #[tokio::test]
+    async fn read_only_blocks_transfers() {
+        let (core, mut client, dir, host) = setup().await;
+        host.approve.store(true, Ordering::Relaxed);
+        let reply = client.call("agent_transfer", transfer_params(PHRASE, "download", "/etc/hosts")).await;
+        assert!(error_of(&reply).starts_with("blocked"));
+        assert_eq!(core.state.agent_journal.recent(Some("t1"), 10)[0].outcome, Outcome::BlockedByMode);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn full_mode_downloads_freely_but_the_user_approves_every_upload() {
+        let (core, mut client, dir, host) = setup().await;
+        core.state.agent_grants.set_mode("t1", Mode::Full).unwrap();
+        let down = client.call("agent_transfer", transfer_params(PHRASE, "download", "/etc/hosts")).await;
+        assert_eq!(down["result"]["local"], "/dl/file");
+        let next = next_of(&down);
+        let refused = client.call("agent_transfer", transfer_params(&next, "upload", "/srv/a.txt")).await;
+        assert!(error_of(&refused).starts_with("rejected_by_user"));
+        host.approve.store(true, Ordering::Relaxed);
+        let up = client.call("agent_transfer", transfer_params(&next, "upload", "/srv/a.txt")).await;
+        assert_eq!(up["result"]["remote"], "/srv/a.txt");
+        let outcomes: Vec<_> = core.state.agent_journal.recent(Some("t1"), 10).into_iter().map(|e| e.outcome).collect();
+        assert_eq!(outcomes, [Outcome::Ran, Outcome::RejectedByUser, Outcome::ApprovedByUser]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_failed_transfer_does_not_revoke_the_tab() {
+        let (core, mut client, dir, _host) = setup().await;
+        core.state.agent_grants.set_mode("t1", Mode::Full).unwrap();
+        let reply = client.call("agent_transfer", transfer_params(PHRASE, "download", "/missing")).await;
+        assert!(error_of(&reply).starts_with("failed"));
+        assert_eq!(core.state.agent_grants.mode("t1"), Some(Mode::Full));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

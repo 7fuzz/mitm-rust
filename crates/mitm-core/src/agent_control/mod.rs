@@ -10,7 +10,7 @@ mod api;
 pub mod host;
 pub mod readonly;
 
-pub use api::{history as agent_history, run as agent_run, tabs as agent_tabs};
+pub use api::{history as agent_history, run as agent_run, tabs as agent_tabs, transfer as agent_transfer};
 
 use std::collections::HashMap;
 use std::sync::Mutex;

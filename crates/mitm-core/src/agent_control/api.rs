@@ -3,13 +3,15 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use super::host::{AgentHost, ConfirmRequest, ExecError};
+use super::host::{AgentHost, ConfirmRequest, Direction, ExecError, Transfer};
 use super::{AuthError, JournalEntry, Mode, Outcome, Verdict};
 use crate::MitmCore;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_TIMEOUT: Duration = Duration::from_secs(120);
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(120);
+const TRANSFER_TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_TRANSFER_TIMEOUT: Duration = Duration::from_secs(900);
 const OUTPUT_CAP: usize = 256 << 10;
 const HISTORY_DEFAULT: usize = 50;
 const HISTORY_MAX: usize = 200;
@@ -43,6 +45,7 @@ fn exec_code(error: &ExecError) -> String {
         ExecError::Busy => "busy: Another command is running in this tab".into(),
         ExecError::TimedOut => "timeout: The command did not finish in time".into(),
         ExecError::Disconnected(why) => format!("disconnected: {why}"),
+        ExecError::Failed(why) => format!("failed: {why}"),
         ExecError::SudoNeedsPassword => "sudo_needs_password: sudo needs a password the app does not hold".into(),
     }
 }
@@ -139,6 +142,58 @@ pub async fn run(core: &MitmCore, params: &Value) -> Result<Value, String> {
             let outcome = if error == ExecError::TimedOut { Outcome::TimedOut } else { Outcome::Failed };
             let message = exec_code(&error);
             record(core, tab, &agent, mode, command, outcome, &message, 0);
+            if matches!(error, ExecError::Disconnected(_) | ExecError::NoSuchTab) {
+                core.state.agent_grants.revoke(tab);
+            }
+            Err(message)
+        }
+    }
+}
+
+pub async fn transfer(core: &MitmCore, params: &Value) -> Result<Value, String> {
+    let host = core.agent_host()?;
+    let tab = text(params, "tab")?;
+    let direction = match text(params, "direction")? {
+        "upload" => Direction::Upload,
+        "download" => Direction::Download,
+        _ => return Err("bad_request: 'direction' is upload or download".into()),
+    };
+    let local = if direction == Direction::Upload { text(params, "local")? } else { "" };
+    let transfer = Transfer { direction, local: local.into(), remote: text(params, "remote")?.into(), recursive: params.get("recursive").and_then(Value::as_bool).unwrap_or(false) };
+    let command = transfer.describe();
+    let missing = transfer.remote.is_empty() || (direction == Direction::Upload && local.is_empty());
+    if missing || [local, transfer.remote.as_str()].iter().any(|path| path.contains(['\n', '\r', '\0'])) {
+        return Err("bad_request: Send each path on a single line".into());
+    }
+    let agent = authenticate(core, tab, text(params, "passphrase")?, &command)?;
+    let mode = core.state.agent_grants.mode(tab);
+    let timeout = params.get("timeout_ms").and_then(Value::as_u64).map_or(TRANSFER_TIMEOUT, Duration::from_millis).min(MAX_TRANSFER_TIMEOUT);
+
+    if mode == Some(Mode::ReadOnly) {
+        let reason = "Transfers need the tab in Ask or Full mode";
+        record(core, tab, &agent, mode, &command, Outcome::BlockedByMode, reason, 0);
+        return Err(format!("blocked: {reason}"));
+    }
+    // An upload hands a local file to the server, which a command on the server could never reach, so the user sees
+    // it whatever the mode; a download only lands in the app's own folder.
+    let approved = mode == Some(Mode::Ask) || direction == Direction::Upload;
+    if approved {
+        let request = ConfirmRequest { tab: tab.to_string(), agent: agent.clone(), command: command.clone() };
+        if !matches!(tokio::time::timeout(CONFIRM_TIMEOUT, host.confirm(request)).await, Ok(true)) {
+            record(core, tab, &agent, mode, &command, Outcome::RejectedByUser, "", 0);
+            return Err("rejected_by_user: The user did not approve this transfer".into());
+        }
+    }
+
+    match host.transfer(tab, transfer, timeout).await {
+        Ok(done) => {
+            record(core, tab, &agent, mode, &command, if approved { Outcome::ApprovedByUser } else { Outcome::Ran }, &done.local, 0);
+            let next_passphrase = core.state.agent_grants.rotate(tab, text(params, "passphrase")?, &command);
+            Ok(json!({ "agent": agent, "mode": mode, "local": done.local, "remote": done.remote, "next_passphrase": next_passphrase }))
+        }
+        Err(error) => {
+            let message = exec_code(&error);
+            record(core, tab, &agent, mode, &command, if error == ExecError::TimedOut { Outcome::TimedOut } else { Outcome::Failed }, &message, 0);
             if matches!(error, ExecError::Disconnected(_) | ExecError::NoSuchTab) {
                 core.state.agent_grants.revoke(tab);
             }

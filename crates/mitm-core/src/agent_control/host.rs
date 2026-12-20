@@ -30,6 +30,37 @@ pub enum ExecError {
     TimedOut,
     Disconnected(String),
     SudoNeedsPassword,
+    /// The command ran and failed, which says nothing about whether the tab is still reachable.
+    Failed(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Upload,
+    Download,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Transfer {
+    pub direction: Direction,
+    pub local: String,
+    pub remote: String,
+    pub recursive: bool,
+}
+
+impl Transfer {
+    pub fn describe(&self) -> String {
+        match self.direction {
+            Direction::Upload => format!("scp upload {} -> {}", self.local, self.remote),
+            Direction::Download => format!("scp download {}", self.remote),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Transferred {
+    pub local: String,
+    pub remote: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -42,6 +73,8 @@ pub struct ConfirmRequest {
 pub trait AgentHost: Send + Sync {
     fn tabs(&self) -> Vec<TabInfo>;
     fn run(&self, tab: &str, agent: &str, command: &str, timeout: Duration) -> BoxFuture<Result<RunOutput, ExecError>>;
+    /// Moves a file over the tab's open connection; it never opens one.
+    fn transfer(&self, tab: &str, transfer: Transfer, timeout: Duration) -> BoxFuture<Result<Transferred, ExecError>>;
     /// False when the user rejected the command or never answered.
     fn confirm(&self, request: ConfirmRequest) -> BoxFuture<bool>;
 }
