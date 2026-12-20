@@ -62,6 +62,19 @@ fn random_passphrase() -> String {
     raw[..20].as_bytes().chunks(5).map(|c| String::from_utf8_lossy(c).into_owned()).collect::<Vec<_>>().join("-")
 }
 
+/// Per-tab switches for what the agent may do without asking; they exist only while the tab is granted.
+pub fn show_settings(ui: &mut egui::Ui, grants: &Grants, tab: &str) {
+    let Some(mode) = grants.mode(tab) else {
+        ui.weak("Enable agent access first");
+        return;
+    };
+    let mut preapproved = grants.copies_preapproved(tab);
+    let toggle = ui.add_enabled(mode != Mode::ReadOnly, egui::Checkbox::new(&mut preapproved, "Copy files without asking"));
+    if toggle.on_disabled_hover_text("Copies need Ask or Full").on_hover_text("The agent uploads and downloads with scp without waiting for your approval").changed() {
+        grants.set_copies_preapproved(tab, preapproved);
+    }
+}
+
 impl AgentUi {
     pub fn named(name: &str) -> Self {
         Self { name: name.chars().take(40).collect(), ..Self::default() }
@@ -168,11 +181,6 @@ impl AgentUi {
         let options = [(Mode::ReadOnly, mode_label(Mode::ReadOnly)), (Mode::Ask, mode_label(Mode::Ask)), (Mode::Full, mode_label(Mode::Full))];
         if segmented(ui, &mut chosen, &options) {
             self.choose_mode(grants, tab, chosen);
-        }
-        let mut preapproved = grants.copies_preapproved(tab);
-        let toggle = ui.add_enabled(mode != Mode::ReadOnly, egui::Checkbox::new(&mut preapproved, "Copy files without asking"));
-        if toggle.on_disabled_hover_text("Copies need Ask or Full").on_hover_text("The agent uploads and downloads with scp without waiting for your approval").changed() {
-            grants.set_copies_preapproved(tab, preapproved);
         }
         if self.confirm_full {
             ui.horizontal(|ui| {

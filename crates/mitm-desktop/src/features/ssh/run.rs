@@ -37,7 +37,7 @@ const TOOLTIP_CHARS: usize = 2000;
 static RUN_TAG: AtomicU16 = AtomicU16::new(50_000);
 
 /// What the remote end runs: whichever shell exists, reading its commands from stdin.
-pub(super) const SUDO_FORGET: &str = "unset -f sudo; unset __mitm_sudo_pw";
+pub(super) const SUDO_FORGET: &str = "if [ -n \"$__mitm_sudo_dir\" ]; then rm -rf \"$__mitm_sudo_dir\"; PATH=\":$PATH:\"; PATH=${PATH//:\"$__mitm_sudo_dir\":/:}; PATH=${PATH#:}; PATH=${PATH%:}; fi; unset -f sudo; unset __mitm_sudo_pw __mitm_sudo_dir SUDO_ASKPASS";
 
 const REMOTE_SHELL: &str = "exec \"$(command -v bash || command -v sh)\"";
 
@@ -418,6 +418,7 @@ enum View {
     Agent,
     Access,
     Tunnels,
+    Settings,
 }
 
 #[derive(Default)]
@@ -464,7 +465,7 @@ impl RunPanel {
         self.view = View::Access;
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, server: &Server, refused: &[JournalEntry], keys: &[KeyEvent], access: impl FnOnce(&mut egui::Ui)) {
+    pub fn show(&mut self, ui: &mut egui::Ui, server: &Server, refused: &[JournalEntry], keys: &[KeyEvent], access: impl FnOnce(&mut egui::Ui), settings: impl FnOnce(&mut egui::Ui)) {
         let busy = self.runs.iter().any(Run::running);
         let agent_unseen = self.runs.iter().filter(|r| r.agent.is_some() && !self.seen.contains(&r.serial)).count();
         ui.add_space(4.0);
@@ -473,6 +474,7 @@ impl RunPanel {
             ui.selectable_value(&mut self.view, View::Agent, if agent_unseen > 0 { format!("Agent ({agent_unseen} new)") } else { "Agent".into() });
             ui.selectable_value(&mut self.view, View::Access, "Access");
             ui.selectable_value(&mut self.view, View::Tunnels, if self.live.len() > 0 { format!("Tunnels ({})", self.live.len()) } else { "Tunnels".into() });
+            ui.selectable_value(&mut self.view, View::Settings, "Settings");
             if !self.shell.connected() && ui.small_button("Connect").on_hover_text("Open the run connection; the AI agent can only run once it is open").clicked() {
                 if let Err(e) = self.shell.connect(server, ui.ctx()) {
                     self.error = Some(e);
@@ -486,6 +488,10 @@ impl RunPanel {
         self.copy_form.show(ui.ctx(), &self.shell);
         self.live.sync(&self.shell, &server.tunnels, ui.ctx());
         ui.separator();
+        if self.view == View::Settings {
+            settings(ui);
+            return;
+        }
         if self.view == View::Tunnels {
             self.live.show(ui, &self.shell);
             return;
@@ -970,7 +976,7 @@ mod tests {
             panel.runs.insert(0, run);
         }
         let ctx = egui::Context::default();
-        let mut frame = || ctx.run_ui(egui::RawInput::default(), |ui| panel.show(ui, &Server::default(), &[], &[], |_| {})).textures_delta.clear();
+        let mut frame = || ctx.run_ui(egui::RawInput::default(), |ui| panel.show(ui, &Server::default(), &[], &[], |_| {}, |_| {})).textures_delta.clear();
         frame();
         frame();
         assert_eq!(panel.seen, std::collections::HashSet::from([2]));

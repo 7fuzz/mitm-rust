@@ -33,7 +33,7 @@ fn fake_sudo_rig() -> Rig {
     let dir = std::env::temp_dir().join(format!("mitm-fake-sudo-{}", uuid::Uuid::new_v4()));
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("sudo");
-    let body = "#!/bin/sh\nif [ \"$1\" = -S ]; then\n  read pw\n  shift 3\n  [ \"$pw\" = hunter2 ] || { echo 'Sorry, try again.' >&2; echo 'sudo: 1 incorrect password attempt' >&2; exit 1; }\n  exec \"$@\"\nfi\necho 'sudo: a password is required' >&2\nexit 1\n";
+    let body = "#!/bin/sh\nif [ \"$1\" = -A ]; then\n  pw=$(\"$SUDO_ASKPASS\")\n  shift\n  [ \"$pw\" = hunter2 ] || { echo 'Sorry, try again.' >&2; echo 'sudo: 1 incorrect password attempt' >&2; exit 1; }\n  exec \"$@\"\nfi\nif [ \"$1\" = -S ]; then\n  read pw\n  shift 3\n  [ \"$pw\" = hunter2 ] || { echo 'Sorry, try again.' >&2; echo 'sudo: 1 incorrect password attempt' >&2; exit 1; }\n  exec \"$@\"\nfi\necho 'sudo: a password is required' >&2\nexit 1\n";
     std::fs::write(&script, body).unwrap();
     std::fs::set_permissions(&script, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
     let mut command = Command::new("bash");
@@ -198,6 +198,21 @@ async fn forgetting_the_password_removes_the_function_from_the_shell() {
     rig.exec.shell().forget_sudo();
     let out = rig.exec.run("claude", "echo \"[${__mitm_sudo_pw-unset}] $(type -t sudo)\"", WAIT).await.unwrap();
     assert_eq!(out.text, "[unset] file\n");
+}
+
+#[tokio::test]
+async fn sudo_works_for_children_that_are_not_bash_and_leaves_nothing_after_forgetting() {
+    let mut rig = fake_sudo_rig();
+    let asking = answer_sudo(&mut rig, Some("hunter2"));
+    let out = rig.exec.run("claude", "sh -c 'sudo echo from-sh'; echo x | xargs -I{} sudo echo from-xargs", WAIT).await.unwrap();
+    asking.await.unwrap();
+    assert_eq!(out.text, "from-sh\nfrom-xargs\n");
+    let dir = rig.exec.run("claude", "echo $__mitm_sudo_dir", WAIT).await.unwrap().text.trim().to_string();
+    assert!(std::path::Path::new(&dir).exists());
+    rig.exec.shell().forget_sudo();
+    let after = rig.exec.run("claude", "echo \"[$PATH]\"", WAIT).await.unwrap().text;
+    assert!(!std::path::Path::new(&dir).exists());
+    assert!(!after.contains(&dir), "{after}");
 }
 
 #[tokio::test]

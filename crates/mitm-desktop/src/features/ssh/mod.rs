@@ -33,7 +33,7 @@ use mitm_terminal::Session;
 
 use crate::widgets::button::icon_button;
 use crate::ui::icons;
-use agent::{mode_label, AgentUi};
+use agent::{mode_label, show_settings, AgentUi};
 use form::ServerForm;
 use launch::Launch;
 use run::RunPanel;
@@ -378,11 +378,22 @@ impl SshState {
                 let keys = self.agent.as_ref().map(|a| a.grants.key_history(&tab)).unwrap_or_default();
                 let (agent_ui, grants) = (&mut open.agent, self.agent.as_ref().map(|a| &a.grants));
                 egui::Panel::bottom("ssh_run").resizable(true).default_size(280.0).show(ui, |ui| {
-                    open.runs.show(ui, &open.server, &refused, &keys, |ui| {
-                        if let Some(grants) = grants {
-                            agent_ui.show(ui, grants, &tab);
-                        }
-                    })
+                    open.runs.show(
+                        ui,
+                        &open.server,
+                        &refused,
+                        &keys,
+                        |ui| {
+                            if let Some(grants) = grants {
+                                agent_ui.show(ui, grants, &tab);
+                            }
+                        },
+                        |ui| {
+                            if let Some(grants) = grants {
+                                show_settings(ui, grants, &tab);
+                            }
+                        },
+                    )
                 });
             }
             let theme = self.prefs.theme(ui.visuals().dark_mode);

@@ -161,15 +161,18 @@ fn wait_for(mut run: Run, shell: &SharedShell, timeout: Duration) -> (Run, bool)
     }
 }
 
-/// Makes `sudo` in the remote shell read the password from a shell variable, so it never appears in a command line,
-/// the history or the output. A leading `-n` is dropped because it would forbid reading it. Both are exported so a
-/// `bash -c '... sudo ...'` the agent starts inherits them; that also puts the password in the environment of the
-/// commands run from this shell, until it is forgotten.
+/// Makes `sudo` read the password from a shell variable, so it never appears in a command line, the history or the
+/// output. A `sudo` on PATH (not a function, which only bash children inherit) calls the real one with `-A`, so `sh -c`,
+/// scripts and `xargs` get it too and stdin stays the caller's. A leading `-n` is dropped because it would forbid
+/// asking. The password sits in the environment of everything run from this shell until it is forgotten.
 pub(super) fn sudo_setup(password: &str) -> String {
     let quoted = password.replace('\'', "'\\''");
-    format!(
-        "__mitm_sudo_pw='{quoted}'\nsudo() {{ if [ \"$1\" = -n ]; then shift; fi; printf '%s\\n' \"$__mitm_sudo_pw\" | command sudo -S -p '' \"$@\"; }}\nexport __mitm_sudo_pw\nexport -f sudo"
-    )
+    let setup = r#"__mitm_sudo_dir=$(mktemp -d)
+printf '#!/bin/sh\nprintf "%%s\\n" "$__mitm_sudo_pw"\n' > "$__mitm_sudo_dir/ask"
+printf '#!/bin/sh\nif [ "$1" = -n ]; then shift; fi\nexec "%s" -A "$@"\n' "$(command -v sudo)" > "$__mitm_sudo_dir/sudo"
+chmod 700 "$__mitm_sudo_dir/ask" "$__mitm_sudo_dir/sudo"
+export __mitm_sudo_pw __mitm_sudo_dir SUDO_ASKPASS="$__mitm_sudo_dir/ask" PATH="$__mitm_sudo_dir:$PATH""#;
+    format!("__mitm_sudo_pw='{quoted}'\n{setup}")
 }
 
 
