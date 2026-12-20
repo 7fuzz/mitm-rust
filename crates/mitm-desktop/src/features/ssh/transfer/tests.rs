@@ -52,7 +52,7 @@ fn nothing_is_copied_when_no_connection_is_open() {
     let file = rig.dir.join("a.txt");
     std::fs::write(&file, "x").unwrap();
     let result = copy(&target(), &upload(&file.to_string_lossy()), Duration::from_secs(5), &rig.tools);
-    assert!(matches!(result, Err(Error::NotConnected)));
+    assert!(matches!(result, Err(Error::NotConnected(_))));
     assert!(!rig.dir.join("scp-ran").exists());
 }
 
@@ -198,7 +198,7 @@ fn files_travel_both_ways_over_a_real_connection_and_never_without_one() {
     let send = upload(&source.to_string_lossy());
     let send = Transfer { remote: remote.to_string_lossy().into(), ..send };
 
-    assert!(matches!(copy(&target, &send, Duration::from_secs(20), &tools), Err(Error::NotConnected)), "no connection is open yet");
+    assert!(matches!(copy(&target, &send, Duration::from_secs(20), &tools), Err(Error::NotConnected(_))), "no connection is open yet");
     assert!(!remote.exists());
 
     if !open_master(&loopback) {

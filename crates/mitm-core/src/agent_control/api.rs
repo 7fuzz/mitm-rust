@@ -175,8 +175,8 @@ pub async fn transfer(core: &MitmCore, params: &Value) -> Result<Value, String> 
         return Err(format!("blocked: {reason}"));
     }
     // An upload hands a local file to the server, which a command on the server could never reach, so the user sees
-    // it whatever the mode; a download only lands in the app's own folder.
-    let approved = mode == Some(Mode::Ask) || direction == Direction::Upload;
+    // it whatever the mode, unless they pre-approved copies for this tab; a download only lands in the app's own folder.
+    let approved = (mode == Some(Mode::Ask) || direction == Direction::Upload) && !core.state.agent_grants.copies_preapproved(tab);
     if approved {
         let request = ConfirmRequest { tab: tab.to_string(), agent: agent.clone(), command: command.clone() };
         if !matches!(tokio::time::timeout(CONFIRM_TIMEOUT, host.confirm(request)).await, Ok(true)) {

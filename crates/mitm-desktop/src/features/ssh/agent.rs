@@ -169,6 +169,11 @@ impl AgentUi {
         if segmented(ui, &mut chosen, &options) {
             self.choose_mode(grants, tab, chosen);
         }
+        let mut preapproved = grants.copies_preapproved(tab);
+        let toggle = ui.add_enabled(mode != Mode::ReadOnly, egui::Checkbox::new(&mut preapproved, "Copy files without asking"));
+        if toggle.on_disabled_hover_text("Copies need Ask or Full").on_hover_text("The agent uploads and downloads with scp without waiting for your approval").changed() {
+            grants.set_copies_preapproved(tab, preapproved);
+        }
         if self.confirm_full {
             ui.horizontal(|ui| {
                 if ui.add(danger_filled(ui, "Run anything")).clicked() {

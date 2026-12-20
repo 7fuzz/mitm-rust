@@ -89,9 +89,11 @@ fn download_folder(target: &Target, root: &Path) -> Result<PathBuf, String> {
 }
 
 pub fn copy(target: &Target, transfer: &Transfer, timeout: Duration, tools: &Tools) -> Result<Transferred, Error> {
-    let alive = Command::new(&tools.ssh).args(target.check_args()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
-    if !alive.is_ok_and(|s| s.success()) {
-        return Err(Error::NotConnected);
+    let alive = Command::new(&tools.ssh).args(target.check_args()).stdin(Stdio::null()).stdout(Stdio::null()).output();
+    match alive {
+        Ok(out) if out.status.success() => {}
+        Ok(out) => return Err(Error::NotConnected(tail(String::from_utf8_lossy(&out.stderr).trim()))),
+        Err(e) => return Err(Error::NotConnected(e.to_string())),
     }
     match transfer.direction {
         Direction::Upload => {
@@ -114,7 +116,7 @@ pub fn copy(target: &Target, transfer: &Transfer, timeout: Duration, tools: &Too
 }
 
 pub enum Error {
-    NotConnected,
+    NotConnected(String),
     TimedOut,
     Failed(String),
 }
@@ -122,7 +124,7 @@ pub enum Error {
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotConnected => f.write_str(NOT_CONNECTED),
+            Self::NotConnected(why) => write!(f, "{NOT_CONNECTED} ({why})"),
             Self::TimedOut => f.write_str("The copy did not finish in time"),
             Self::Failed(why) => f.write_str(why),
         }

@@ -55,11 +55,11 @@ impl TabExec {
         if self.ended.load(Ordering::Relaxed) {
             return Err(ExecError::Disconnected("The session ended".into()));
         }
-        let target = self.shell.target().ok_or_else(|| ExecError::Disconnected(super::run::NOT_CONNECTED.into()))?;
+        let target = self.shell.target().ok_or_else(|| ExecError::Failed(super::run::NOT_CONNECTED.into()))?;
         let copied = tokio::task::spawn_blocking(move || transfer::copy(&target, &transfer, timeout, &Tools::default())).await;
         match copied.map_err(|e| ExecError::Failed(e.to_string()))? {
             Ok(done) => Ok(done),
-            Err(transfer::Error::NotConnected) => Err(ExecError::Disconnected(super::run::NOT_CONNECTED.into())),
+            Err(error @ transfer::Error::NotConnected(_)) => Err(ExecError::Failed(error.to_string())),
             Err(transfer::Error::TimedOut) => Err(ExecError::TimedOut),
             Err(transfer::Error::Failed(why)) => Err(ExecError::Failed(why)),
         }

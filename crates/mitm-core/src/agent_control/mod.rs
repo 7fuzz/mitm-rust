@@ -57,6 +57,8 @@ struct Grant {
     previous: Option<Zeroizing<String>>,
     rotating: bool,
     wrong: u8,
+    /// File copies skip the user's approval; off for every new grant.
+    copies_preapproved: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -124,7 +126,7 @@ impl Grants {
         let mut tabs = self.tabs.lock().unwrap();
         let mode = tabs.get(tab).map_or(Mode::ReadOnly, |grant| grant.mode);
         self.log_key(tab, agent, passphrase, "");
-        tabs.insert(tab.to_string(), Grant { mode, until, agent: agent.to_string(), passphrase: Zeroizing::new(passphrase.to_string()), previous: None, rotating: true, wrong: 0 });
+        tabs.insert(tab.to_string(), Grant { mode, until, agent: agent.to_string(), passphrase: Zeroizing::new(passphrase.to_string()), previous: None, rotating: true, wrong: 0, copies_preapproved: false });
         Ok(())
     }
 
@@ -201,6 +203,16 @@ impl Grants {
             }
             None => Err("This tab is not allowed to be controlled".into()),
         }
+    }
+
+    pub fn set_copies_preapproved(&self, tab: &str, preapproved: bool) {
+        if let Some(grant) = self.tabs.lock().unwrap().get_mut(tab) {
+            grant.copies_preapproved = preapproved;
+        }
+    }
+
+    pub fn copies_preapproved(&self, tab: &str) -> bool {
+        self.tabs.lock().unwrap().get(tab).is_some_and(|grant| grant.copies_preapproved)
     }
 
     pub fn revoke(&self, tab: &str) {

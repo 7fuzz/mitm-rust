@@ -342,6 +342,28 @@ mod agent {
     }
 
     #[tokio::test]
+    async fn pre_approved_copies_skip_the_dialog_but_read_only_still_refuses_them() {
+        let (core, mut client, dir, _host) = setup().await;
+        core.state.agent_grants.set_copies_preapproved("t1", true);
+        let blocked = client.call("agent_transfer", transfer_params(PHRASE, "upload", "/srv/a.txt")).await;
+        assert!(error_of(&blocked).starts_with("blocked"));
+        core.state.agent_grants.set_mode("t1", Mode::Ask).unwrap();
+        let up = client.call("agent_transfer", transfer_params(PHRASE, "upload", "/srv/a.txt")).await;
+        assert_eq!(up["result"]["remote"], "/srv/a.txt");
+        assert_eq!(core.state.agent_journal.recent(Some("t1"), 10).last().unwrap().outcome, Outcome::Ran);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_new_grant_starts_without_pre_approval() {
+        let (core, _client, dir, _host) = setup().await;
+        core.state.agent_grants.set_copies_preapproved("t1", true);
+        core.state.agent_grants.allow("t1", "claude-code", PHRASE, None).unwrap();
+        assert!(!core.state.agent_grants.copies_preapproved("t1"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn a_failed_transfer_does_not_revoke_the_tab() {
         let (core, mut client, dir, _host) = setup().await;
         core.state.agent_grants.set_mode("t1", Mode::Full).unwrap();
