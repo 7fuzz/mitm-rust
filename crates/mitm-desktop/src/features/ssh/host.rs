@@ -5,7 +5,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use mitm_core::agent_control::host::{AgentHost, BoxFuture, ConfirmRequest, ExecError, RunOutput, TabInfo};
+use mitm_core::agent_control::host::{AgentHost, BoxFuture, ConfirmRequest, ExecError, RunOutput, TabInfo, Transfer, Transferred};
 use tokio::sync::{mpsc, oneshot};
 
 use super::agent_exec::TabExec;
@@ -40,6 +40,16 @@ impl AgentHost for Bridge {
         Box::pin(async move {
             match exec {
                 Some(exec) => exec.run(&agent, &command, timeout).await,
+                None => Err(ExecError::NoSuchTab),
+            }
+        })
+    }
+
+    fn transfer(&self, tab: &str, transfer: Transfer, timeout: Duration) -> BoxFuture<Result<Transferred, ExecError>> {
+        let exec = self.registry.lock().unwrap().execs.get(tab).cloned();
+        Box::pin(async move {
+            match exec {
+                Some(exec) => exec.transfer(transfer, timeout).await,
                 None => Err(ExecError::NoSuchTab),
             }
         })

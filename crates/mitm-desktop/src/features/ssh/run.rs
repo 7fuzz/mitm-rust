@@ -19,6 +19,7 @@ use super::keyfile::create_private_dir;
 use super::launch::{self, Launch};
 
 use super::store::Server;
+use super::transfer::Target;
 use crate::ui::icons;
 use crate::ui::theme::Tone;
 use crate::widgets::button::icon_button;
@@ -182,6 +183,7 @@ pub(super) struct RunShell {
     shared: Arc<Shared>,
     /// Whether this shell holds a sudo password; it lives only as long as the shell does.
     pub(super) has_sudo: bool,
+    target: Option<Target>,
     _keep: Box<dyn Send>,
 }
 
@@ -199,7 +201,12 @@ impl RunShell {
         pump(child.stdout.take().expect("stdout piped"), &shared, ctx, true);
         pump(child.stderr.take().expect("stderr piped"), &shared, ctx, false);
         stdin.write_all(b"exec 2>&1\nexport PAGER=cat SYSTEMD_PAGER=cat GIT_PAGER=cat\n").map_err(|e| e.to_string())?;
-        Ok(Self { child, stdin, shared, has_sudo: false, _keep: Box::new(keep) })
+        Ok(Self { child, stdin, shared, has_sudo: false, target: None, _keep: Box::new(keep) })
+    }
+
+    fn connected_to(mut self, target: Target) -> Self {
+        self.target = Some(target);
+        self
     }
 
     pub(super) fn alive(&self) -> bool {
@@ -244,7 +251,7 @@ impl SharedShell {
         let mut slot = self.0.lock().unwrap();
         if !slot.as_ref().is_some_and(RunShell::alive) {
             let (command, launch) = command_for(server)?;
-            *slot = Some(RunShell::spawn(command, launch, ctx)?);
+            *slot = Some(RunShell::spawn(command, launch, ctx)?.connected_to(Target::of(server, &runtime_dir())));
         }
         slot.as_mut().expect("shell started").submit(block, events)
     }
@@ -263,9 +270,14 @@ impl SharedShell {
         let mut slot = self.0.lock().unwrap();
         if !slot.as_ref().is_some_and(RunShell::alive) {
             let (command, launch) = command_for(server)?;
-            *slot = Some(RunShell::spawn(command, launch, ctx)?);
+            *slot = Some(RunShell::spawn(command, launch, ctx)?.connected_to(Target::of(server, &runtime_dir())));
         }
         Ok(())
+    }
+
+    /// Where the open connection goes, for copies that ride on it; none while it is closed.
+    pub(super) fn target(&self) -> Option<Target> {
+        self.0.lock().unwrap().as_ref().filter(|s| s.alive()).and_then(|s| s.target.clone())
     }
 
     pub(super) fn connected(&self) -> bool {

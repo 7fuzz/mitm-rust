@@ -4,13 +4,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use mitm_core::agent_control::host::{ExecError, RunOutput};
+use mitm_core::agent_control::host::{ExecError, RunOutput, Transfer, Transferred};
 use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroize;
 
 use super::host::UiEvent;
 use super::run::{Run, SharedShell, Status};
 use super::store::Server;
+use super::transfer::{self, Tools};
 
 const SUDO_ASK_WAIT: Duration = Duration::from_secs(120);
 const KILL_GRACE: Duration = Duration::from_secs(5);
@@ -47,6 +48,21 @@ impl TabExec {
 
     pub fn current(&self) -> Option<String> {
         self.current.lock().unwrap().clone()
+    }
+
+    /// Rides on the connection the user opened; with none open it fails and opens nothing.
+    pub async fn transfer(&self, transfer: Transfer, timeout: Duration) -> Result<Transferred, ExecError> {
+        if self.ended.load(Ordering::Relaxed) {
+            return Err(ExecError::Disconnected("The session ended".into()));
+        }
+        let target = self.shell.target().ok_or_else(|| ExecError::Disconnected(super::run::NOT_CONNECTED.into()))?;
+        let copied = tokio::task::spawn_blocking(move || transfer::copy(&target, &transfer, timeout, &Tools::default())).await;
+        match copied.map_err(|e| ExecError::Failed(e.to_string()))? {
+            Ok(done) => Ok(done),
+            Err(transfer::Error::NotConnected) => Err(ExecError::Disconnected(super::run::NOT_CONNECTED.into())),
+            Err(transfer::Error::TimedOut) => Err(ExecError::TimedOut),
+            Err(transfer::Error::Failed(why)) => Err(ExecError::Failed(why)),
+        }
     }
 
     pub async fn run(&self, agent: &str, command: &str, timeout: Duration) -> Result<RunOutput, ExecError> {

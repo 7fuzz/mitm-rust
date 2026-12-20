@@ -14,6 +14,7 @@ mod prefs;
 mod run;
 mod sidebar;
 pub mod store;
+mod transfer;
 pub mod tunnel;
 mod tunnel_run;
 
