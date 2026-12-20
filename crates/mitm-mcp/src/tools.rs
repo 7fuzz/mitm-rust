@@ -26,6 +26,34 @@ pub fn definitions() -> Value {
             },
         },
         {
+            "name": "ssh_upload",
+            "description": format!("Copy a local file or folder to the server over the tab's open connection (scp). The user must approve every upload in the mitm app, and the tab must be in Ask or Full mode. {ACCESS_NOTE}"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab": { "type": "string" },
+                    "passphrase": { "type": "string" },
+                    "local": { "type": "string", "description": "Absolute path of the local file or folder" },
+                    "remote": { "type": "string", "description": "Destination on the server: an absolute path, or one relative to the login home" },
+                },
+                "required": ["tab", "passphrase", "local", "remote"],
+            },
+        },
+        {
+            "name": "ssh_download",
+            "description": format!("Copy a file or folder from the server over the tab's open connection (scp). It is saved in a new folder under the app's own download folder and the result gives the local path; you cannot choose where. The tab must be in Ask or Full mode. {ACCESS_NOTE}"),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "tab": { "type": "string" },
+                    "passphrase": { "type": "string" },
+                    "remote": { "type": "string", "description": "Absolute path on the server, or one relative to the login home" },
+                    "recursive": { "type": "boolean", "description": "True when remote is a folder" },
+                },
+                "required": ["tab", "passphrase", "remote"],
+            },
+        },
+        {
             "name": "ssh_history",
             "description": format!("List what ran on an enabled SSH tab, by whom, and how each call ended. {ACCESS_NOTE}"),
             "inputSchema": {
@@ -56,6 +84,16 @@ pub fn request(tool: &str, arguments: &Value) -> Result<(&'static str, Value), S
             }
             Ok(("agent_run", params))
         }
+        "ssh_upload" | "ssh_download" => {
+            let upload = tool == "ssh_upload";
+            let mut params = json!({ "tab": required(arguments, "tab")?, "passphrase": required(arguments, "passphrase")?, "remote": required(arguments, "remote")?, "direction": if upload { "upload" } else { "download" } });
+            if upload {
+                params["local"] = required(arguments, "local")?;
+            } else if let Some(recursive) = arguments.get("recursive").and_then(Value::as_bool) {
+                params["recursive"] = json!(recursive);
+            }
+            Ok(("agent_transfer", params))
+        }
         "ssh_history" => {
             let mut params = json!({ "tab": required(arguments, "tab")?, "passphrase": required(arguments, "passphrase")? });
             if let Some(limit) = arguments.get("limit").and_then(Value::as_u64) {
@@ -79,6 +117,7 @@ pub fn explain(error: &str) -> String {
         "busy" => "Another command is running in this tab. Try again shortly.".into(),
         "timeout" => "The command did not finish in time.".into(),
         "sudo_needs_password" => "sudo wants a password and the app holds none. Use a command that needs no sudo password, or ask the user.".into(),
+        "failed" => format!("The transfer failed: {text}"),
         "disconnected" => format!("The tab is not reachable: {text}"),
         _ => error.to_string(),
     }
@@ -97,6 +136,14 @@ pub fn render(tool: &str, result: &Value) -> String {
                 text.push_str(", output truncated");
             }
             text.push(']');
+            if let Some(next) = result["next_passphrase"].as_str() {
+                text.push_str(&format!("\n[next passphrase for this tab: {next} - the previous one no longer works]"));
+            }
+            text
+        }
+        "ssh_upload" | "ssh_download" => {
+            let (local, remote) = (result["local"].as_str().unwrap_or_default(), result["remote"].as_str().unwrap_or_default());
+            let mut text = if tool == "ssh_upload" { format!("Copied {local} to {remote}") } else { format!("Copied {remote} to {local}") };
             if let Some(next) = result["next_passphrase"].as_str() {
                 text.push_str(&format!("\n[next passphrase for this tab: {next} - the previous one no longer works]"));
             }

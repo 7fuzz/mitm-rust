@@ -37,8 +37,9 @@ fn fake_app(reply: Value) -> (Server, std::thread::JoinHandle<Value>, std::path:
     (Server::new(path.clone()), handle, dir)
 }
 
-fn rand_suffix() -> u128 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+fn rand_suffix() -> usize {
+    static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
 fn error_reply(text: &str) -> Value {
@@ -53,7 +54,7 @@ fn initialize_and_tools_list_have_the_expected_shape() {
     assert_eq!(init["result"]["serverInfo"]["name"], "mitm-ssh");
     let tools = ask(&server, "tools/list", Value::Null);
     let names: Vec<_> = tools["result"]["tools"].as_array().unwrap().iter().map(|t| t["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["ssh_tabs", "ssh_run", "ssh_history"]);
+    assert_eq!(names, ["ssh_tabs", "ssh_run", "ssh_upload", "ssh_download", "ssh_history"]);
     assert_eq!(ask(&server, "ping", Value::Null)["result"], json!({}));
 }
 
@@ -141,4 +142,14 @@ fn ssh_run_hands_the_next_passphrase_to_the_agent() {
     let result = call(&server, "ssh_run", json!({ "tab": "t1", "passphrase": PHRASE, "command": "ls" }));
     assert!(text_of(&result).contains("next passphrase for this tab: aaaa-bbbb"));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_download_asks_the_app_to_transfer_and_reports_where_it_landed() {
+    let (server, _handle, dir) = fake_app(json!({ "result": { "agent": "a", "mode": "full", "local": "/dl/web/hosts", "remote": "/etc/hosts", "next_passphrase": "aaaa-bbbb" } }));
+    let reply = call(&server, "ssh_download", json!({ "tab": "t1", "passphrase": PHRASE, "remote": "/etc/hosts" }));
+    let text = reply["content"][0]["text"].as_str().unwrap();
+    assert!(text.starts_with("Copied /etc/hosts to /dl/web/hosts"), "{text}");
+    assert!(text.contains("aaaa-bbbb"));
+    let _ = std::fs::remove_dir_all(&dir);
 }
