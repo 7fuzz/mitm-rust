@@ -19,6 +19,7 @@ use super::keyfile::create_private_dir;
 use super::launch::{self, Launch};
 
 use super::store::Server;
+use super::live_tunnels::LiveTunnels;
 use super::transfer::Target;
 use super::transfer_form::TransferForm;
 use crate::ui::icons;
@@ -416,6 +417,7 @@ enum View {
     You,
     Agent,
     Access,
+    Tunnels,
 }
 
 #[derive(Default)]
@@ -432,6 +434,7 @@ pub struct RunPanel {
     sudo_ask: Option<SudoPrompt>,
     sudo_to_save: Option<String>,
     copy_form: TransferForm,
+    live: LiveTunnels,
 }
 
 struct SudoPrompt {
@@ -469,6 +472,7 @@ impl RunPanel {
             ui.selectable_value(&mut self.view, View::You, "You");
             ui.selectable_value(&mut self.view, View::Agent, if agent_unseen > 0 { format!("Agent ({agent_unseen} new)") } else { "Agent".into() });
             ui.selectable_value(&mut self.view, View::Access, "Access");
+            ui.selectable_value(&mut self.view, View::Tunnels, if self.live.len() > 0 { format!("Tunnels ({})", self.live.len()) } else { "Tunnels".into() });
             if !self.shell.connected() && ui.small_button("Connect").on_hover_text("Open the run connection; the AI agent can only run once it is open").clicked() {
                 if let Err(e) = self.shell.connect(server, ui.ctx()) {
                     self.error = Some(e);
@@ -480,7 +484,12 @@ impl RunPanel {
         }
         self.sudo_window(ui.ctx(), server);
         self.copy_form.show(ui.ctx(), &self.shell);
+        self.live.sync(&self.shell, &server.tunnels, ui.ctx());
         ui.separator();
+        if self.view == View::Tunnels {
+            self.live.show(ui, &self.shell);
+            return;
+        }
         if self.view == View::Access {
             access(ui);
             return;

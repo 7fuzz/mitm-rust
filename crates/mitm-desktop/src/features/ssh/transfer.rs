@@ -28,16 +28,25 @@ impl Target {
         Self { destination, port: server.port, control_dir: control_dir.to_path_buf(), server: server.name.clone() }
     }
 
-    fn reuse_options(&self) -> Vec<String> {
+    pub(super) fn reuse_options(&self) -> Vec<String> {
         let path = format!("ControlPath={}/%C", self.control_dir.display());
         ["-o", "ControlMaster=no", "-o", &path, "-o", "ProxyCommand=false", "-o", "BatchMode=yes"].map(String::from).into()
     }
 
-    fn check_args(&self) -> Vec<String> {
+    pub(super) fn check_args(&self) -> Vec<String> {
         let mut args = vec!["-O".to_string(), "check".into()];
         args.extend(self.reuse_options());
         args.extend(self.port.iter().flat_map(|p| ["-p".to_string(), p.to_string()]));
         args.push(self.destination.clone());
+        args
+    }
+
+    /// `ssh -O <operation>` on the open connection: `forward` and `cancel` add and drop a `-L` while it runs.
+    pub(super) fn forward_args(&self, operation: &str, spec: &str) -> Vec<String> {
+        let mut args = vec!["-O".to_string(), operation.into()];
+        args.extend(self.reuse_options());
+        args.extend(self.port.iter().flat_map(|p| ["-p".to_string(), p.to_string()]));
+        args.extend(["-L".into(), spec.into(), self.destination.clone()]);
         args
     }
 
@@ -57,6 +66,7 @@ impl Target {
     }
 }
 
+#[derive(Clone)]
 pub struct Tools {
     pub ssh: String,
     pub scp: String,

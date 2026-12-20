@@ -220,3 +220,29 @@ fn files_travel_both_ways_over_a_real_connection_and_never_without_one() {
     let missing = copy(&target, &download(&work.join("nope").to_string_lossy()), Duration::from_secs(20), &tools);
     assert!(matches!(missing, Err(Error::Failed(_))));
 }
+
+#[test]
+fn a_forward_can_be_added_to_and_dropped_from_a_live_connection() {
+    use std::io::Read;
+    let Some(loopback) = loopback() else { return };
+    let server = Server { name: "loop".into(), host: "127.0.0.1".into(), port: Some(loopback.port), ..Server::default() };
+    let target = Target::of(&server, &loopback.dir.join("mux"));
+    if !open_master(&loopback) {
+        return;
+    }
+    let local = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let spec = format!("127.0.0.1:{local}:127.0.0.1:{}", loopback.port);
+    let ssh = |operation: &str| Command::new("ssh").args(target.forward_args(operation, &spec)).stdin(Stdio::null()).output().unwrap();
+    let banner = || {
+        let mut stream = std::net::TcpStream::connect(("127.0.0.1", local)).ok()?;
+        stream.set_read_timeout(Some(Duration::from_secs(5))).ok()?;
+        let mut text = [0u8; 4];
+        stream.read_exact(&mut text).ok()?;
+        Some(text)
+    };
+    assert!(banner().is_none());
+    assert!(ssh("forward").status.success());
+    assert_eq!(banner(), Some(*b"SSH-"));
+    assert!(ssh("cancel").status.success());
+    assert!(banner().is_none());
+}

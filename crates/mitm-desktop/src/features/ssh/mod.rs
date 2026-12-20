@@ -7,6 +7,7 @@ mod agent_exec;
 mod form;
 mod host;
 mod keyagent;
+mod live_tunnels;
 mod keys;
 pub mod keyfile;
 pub mod launch;
