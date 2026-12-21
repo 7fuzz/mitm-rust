@@ -11,6 +11,7 @@ use super::run::NOT_CONNECTED;
 use super::store::Server;
 
 const POLL_EVERY: Duration = Duration::from_millis(50);
+const DRAIN_WAIT: Duration = Duration::from_millis(300);
 const ERROR_TAIL: usize = 400;
 
 /// Where a run shell connected, kept with the shell so a later edit of the server cannot point a copy elsewhere.
@@ -88,7 +89,26 @@ fn download_folder(target: &Target, root: &Path) -> Result<PathBuf, String> {
     Ok(folder)
 }
 
-pub fn copy(target: &Target, transfer: &Transfer, timeout: Duration, tools: &Tools) -> Result<Transferred, Error> {
+/// What scp's own meter last said: the file it is on and how far along it is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Progress {
+    pub file: String,
+    pub percent: u8,
+    pub size: String,
+    pub speed: String,
+    pub eta: String,
+}
+
+/// One line of scp's meter: `name   45%  1234KB   1.2MB/s   00:03 ETA`.
+pub(super) fn parse_meter(line: &str) -> Option<Progress> {
+    let words: Vec<&str> = line.split_whitespace().collect();
+    let at = words.iter().position(|w| w.strip_suffix('%').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())))?;
+    let percent: u8 = words[at].trim_end_matches('%').parse().ok().filter(|p| *p <= 100)?;
+    let after = |n: usize| words.get(at + n).map(|w| w.to_string()).unwrap_or_default();
+    Some(Progress { file: words[..at].join(" "), percent, size: after(1), speed: after(2), eta: after(3) })
+}
+
+pub fn copy(target: &Target, transfer: &Transfer, timeout: Duration, tools: &Tools, progress: &mut dyn FnMut(Progress)) -> Result<Transferred, Error> {
     let alive = Command::new(&tools.ssh).args(target.check_args()).stdin(Stdio::null()).stdout(Stdio::null()).output();
     match alive {
         Ok(out) if out.status.success() => {}
@@ -102,13 +122,13 @@ pub fn copy(target: &Target, transfer: &Transfer, timeout: Duration, tools: &Too
                 return Err(Error::Failed(format!("{} does not exist", local.display())));
             }
             let recursive = transfer.recursive || local.is_dir();
-            run_scp(tools, target.scp_args(recursive, &local.to_string_lossy(), &target.remote(&transfer.remote)), timeout)?;
+            run_scp(tools, target.scp_args(recursive, &local.to_string_lossy(), &target.remote(&transfer.remote)), timeout, progress)?;
             Ok(Transferred { local: local.to_string_lossy().into_owned(), remote: transfer.remote.clone() })
         }
         Direction::Download => {
             let folder = download_folder(target, &tools.downloads).map_err(Error::Failed)?;
             let to = format!("{}/", folder.display());
-            run_scp(tools, target.scp_args(transfer.recursive, &target.remote(&transfer.remote), &to), timeout)?;
+            run_scp(tools, target.scp_args(transfer.recursive, &target.remote(&transfer.remote), &to), timeout, progress)?;
             let landed = std::fs::read_dir(&folder).ok().and_then(|mut entries| entries.next()).and_then(Result::ok).map(|e| e.path());
             Ok(Transferred { local: landed.unwrap_or(folder).to_string_lossy().into_owned(), remote: transfer.remote.clone() })
         }
@@ -131,18 +151,38 @@ impl std::fmt::Display for Error {
     }
 }
 
-fn run_scp(tools: &Tools, args: Vec<String>, timeout: Duration) -> Result<(), Error> {
-    let mut child = Command::new(&tools.scp).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().map_err(|e| Error::Failed(format!("scp: {e}")))?;
+/// scp draws its meter only on a terminal, so it runs on a pty and the meter is read from there.
+fn run_scp(tools: &Tools, args: Vec<String>, timeout: Duration, progress: &mut dyn FnMut(Progress)) -> Result<(), Error> {
+    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    let failed = |e: &dyn std::fmt::Display| Error::Failed(format!("scp: {e}"));
+    let pair = native_pty_system().openpty(PtySize { rows: 24, cols: 200, pixel_width: 0, pixel_height: 0 }).map_err(|e| failed(&e))?;
+    let mut command = CommandBuilder::new(&tools.scp);
+    command.args(&args);
+    let mut child = pair.slave.spawn_command(command).map_err(|e| failed(&e))?;
+    drop(pair.slave);
+    let mut reader = pair.master.try_clone_reader().map_err(|e| failed(&e))?;
+    let (tx, output) = std::sync::mpsc::channel::<Vec<u8>>();
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 4096];
+        while let Ok(n) = std::io::Read::read(&mut reader, &mut buffer) {
+            if n == 0 || tx.send(buffer[..n].to_vec()).is_err() {
+                break;
+            }
+        }
+    });
+    let mut said = Said::default();
     let deadline = Instant::now() + timeout;
     loop {
-        match child.try_wait().map_err(|e| Error::Failed(e.to_string()))? {
-            Some(status) if status.success() => return Ok(()),
-            Some(_) => {
-                let mut message = String::new();
-                if let Some(mut pipe) = child.stderr.take() {
-                    let _ = std::io::Read::read_to_string(&mut pipe, &mut message);
+        while let Ok(chunk) = output.try_recv() {
+            said.take(&chunk, progress);
+        }
+        match child.try_wait().map_err(|e| failed(&e))? {
+            Some(status) => {
+                while let Ok(chunk) = output.recv_timeout(DRAIN_WAIT) {
+                    said.take(&chunk, progress);
                 }
-                return Err(Error::Failed(tail(message.trim())));
+                said.flush(progress);
+                return if status.success() { Ok(()) } else { Err(Error::Failed(said.message())) };
             }
             None if Instant::now() >= deadline => {
                 let _ = child.kill();
@@ -151,6 +191,40 @@ fn run_scp(tools: &Tools, args: Vec<String>, timeout: Duration) -> Result<(), Er
             }
             None => std::thread::sleep(POLL_EVERY),
         }
+    }
+}
+
+/// Splits what scp wrote into meter updates and everything else, which is what an error message is made of.
+#[derive(Default)]
+struct Said {
+    partial: String,
+    other: Vec<String>,
+}
+
+impl Said {
+    fn take(&mut self, chunk: &[u8], progress: &mut dyn FnMut(Progress)) {
+        self.partial.push_str(&String::from_utf8_lossy(chunk));
+        while let Some(end) = self.partial.find(['\r', '\n']) {
+            let line: String = self.partial.drain(..=end).collect();
+            self.line(line.trim(), progress);
+        }
+    }
+
+    fn flush(&mut self, progress: &mut dyn FnMut(Progress)) {
+        let rest = std::mem::take(&mut self.partial);
+        self.line(rest.trim(), progress);
+    }
+
+    fn line(&mut self, line: &str, progress: &mut dyn FnMut(Progress)) {
+        match parse_meter(line) {
+            Some(meter) => progress(meter),
+            None if !line.is_empty() => self.other.push(line.to_string()),
+            None => {}
+        }
+    }
+
+    fn message(&self) -> String {
+        tail(&self.other.join("\n"))
     }
 }
 

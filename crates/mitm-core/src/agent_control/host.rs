@@ -76,7 +76,7 @@ pub trait AgentHost: Send + Sync {
     /// Whether a copy could run now, so the user is not asked to approve one that cannot.
     fn can_transfer(&self, tab: &str) -> Result<(), ExecError>;
     /// Moves a file over the tab's open connection; it never opens one.
-    fn transfer(&self, tab: &str, transfer: Transfer, timeout: Duration) -> BoxFuture<Result<Transferred, ExecError>>;
+    fn transfer(&self, tab: &str, agent: &str, transfer: Transfer, timeout: Duration) -> BoxFuture<Result<Transferred, ExecError>>;
     /// False when the user rejected the command or never answered.
     fn confirm(&self, request: ConfirmRequest) -> BoxFuture<bool>;
 }

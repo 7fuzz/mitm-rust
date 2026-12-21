@@ -210,7 +210,7 @@ mod agent {
             }
         }
 
-        fn transfer(&self, _tab: &str, transfer: Transfer, _timeout: Duration) -> BoxFuture<Result<Transferred, ExecError>> {
+        fn transfer(&self, _tab: &str, _agent: &str, transfer: Transfer, _timeout: Duration) -> BoxFuture<Result<Transferred, ExecError>> {
             let result = match transfer.remote.as_str() {
                 "/missing" => Err(ExecError::Failed("No such file".into())),
                 _ => Ok(Transferred { local: "/dl/file".into(), remote: transfer.remote.clone() }),

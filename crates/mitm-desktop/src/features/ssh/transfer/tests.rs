@@ -2,6 +2,10 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 
+fn copy(target: &Target, transfer: &Transfer, timeout: Duration, tools: &Tools) -> Result<Transferred, Error> {
+    super::copy(target, transfer, timeout, tools, &mut |_| {})
+}
+
 struct Rig {
     dir: PathBuf,
     tools: Tools,
@@ -245,4 +249,22 @@ fn a_forward_can_be_added_to_and_dropped_from_a_live_connection() {
     assert_eq!(banner(), Some(*b"SSH-"));
     assert!(ssh("cancel").status.success());
     assert!(banner().is_none());
+}
+
+#[test]
+fn scps_meter_is_read_into_file_percent_speed_and_eta() {
+    let meter = parse_meter("big file.iso      45% 1234KB   1.2MB/s   00:03 ETA").unwrap();
+    assert_eq!((meter.file.as_str(), meter.percent, meter.size.as_str(), meter.speed.as_str(), meter.eta.as_str()), ("big file.iso", 45, "1234KB", "1.2MB/s", "00:03"));
+    assert_eq!(parse_meter("scp: /nope: No such file or directory"), None);
+    assert_eq!(parse_meter("progress 140% x"), None);
+}
+
+#[test]
+fn progress_reaches_the_caller_while_the_copy_runs() {
+    let rig = rig(0, "printf 'a.bin   50%%  5MB 1MB/s 00:05 ETA\\r'; sleep 0.3; printf 'a.bin  100%% 10MB 1MB/s 00:00\\n'");
+    let mut seen = Vec::new();
+    let file = rig.dir.join("a.txt");
+    std::fs::write(&file, "x").unwrap();
+    super::copy(&target(), &upload(&file.to_string_lossy()), Duration::from_secs(10), &rig.tools, &mut |p| seen.push(p.percent)).ok().unwrap();
+    assert_eq!(seen, [50, 100]);
 }

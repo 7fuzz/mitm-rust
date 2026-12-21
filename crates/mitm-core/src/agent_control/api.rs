@@ -190,7 +190,7 @@ pub async fn transfer(core: &MitmCore, params: &Value) -> Result<Value, String> 
         }
     }
 
-    match host.transfer(tab, transfer, timeout).await {
+    match host.transfer(tab, &agent, transfer, timeout).await {
         Ok(done) => {
             record(core, tab, &agent, mode, &command, if approved { Outcome::ApprovedByUser } else { Outcome::Ran }, &done.local, 0);
             let next_passphrase = core.state.agent_grants.rotate(tab, text(params, "passphrase")?, &command);

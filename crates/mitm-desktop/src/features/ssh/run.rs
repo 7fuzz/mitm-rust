@@ -21,6 +21,7 @@ use super::launch::{self, Launch};
 use super::store::Server;
 use super::live_tunnels::LiveTunnels;
 use super::transfer::Target;
+use super::transfer_log::TransferLog;
 use super::transfer_form::TransferForm;
 use crate::ui::icons;
 use crate::ui::theme::Tone;
@@ -241,12 +242,16 @@ impl Drop for RunShell {
 
 /// The run shell, held by the panel and by the agent's worker so either can use it without the other being awake.
 #[derive(Clone, Default)]
-pub struct SharedShell(Arc<Mutex<Option<RunShell>>>);
+pub struct SharedShell(Arc<Mutex<Option<RunShell>>>, TransferLog);
 
 impl SharedShell {
     #[cfg(test)]
     pub(super) fn with(shell: RunShell) -> Self {
-        Self(Arc::new(Mutex::new(Some(shell))))
+        Self(Arc::new(Mutex::new(Some(shell))), TransferLog::default())
+    }
+
+    pub(super) fn transfers(&self) -> &TransferLog {
+        &self.1
     }
 
     pub(super) fn submit(&self, server: &Server, ctx: &egui::Context, block: &str, events: mpsc::Sender<Event>) -> Result<(), String> {
@@ -419,6 +424,7 @@ enum View {
     Access,
     Tunnels,
     Settings,
+    Transfers,
 }
 
 #[derive(Default)]
@@ -509,6 +515,8 @@ impl RunPanel {
             ui.selectable_value(&mut self.view, View::Agent, if agent_unseen > 0 { format!("Agent ({agent_unseen} new)") } else { "Agent".into() });
             ui.selectable_value(&mut self.view, View::Access, "Access");
             ui.selectable_value(&mut self.view, View::Tunnels, if self.live.len() > 0 { format!("Tunnels ({})", self.live.len()) } else { "Tunnels".into() });
+            let copying = self.shell.transfers().running();
+            ui.selectable_value(&mut self.view, View::Transfers, if copying > 0 { format!("Transfers ({copying})") } else { "Transfers".into() });
             ui.selectable_value(&mut self.view, View::Settings, "Settings");
             if !self.shell.connected() && ui.small_button("Connect").on_hover_text("Open the run connection; the AI agent can only run once it is open").clicked() {
                 if let Err(e) = self.shell.connect(server, ui.ctx()) {
@@ -523,6 +531,10 @@ impl RunPanel {
         self.copy_form.show(ui.ctx(), &self.shell);
         self.live.sync(&self.shell, &server.tunnels, ui.ctx());
         ui.separator();
+        if self.view == View::Transfers {
+            super::transfers_view::show(ui, self.shell.transfers());
+            return;
+        }
         if self.view == View::Settings {
             self.sudo_settings(ui, server);
             settings(ui);

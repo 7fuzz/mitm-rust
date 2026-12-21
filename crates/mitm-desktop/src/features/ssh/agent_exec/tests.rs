@@ -68,7 +68,7 @@ async fn an_agent_copy_never_opens_the_connection_either() {
     let (sender, _events) = mpsc::unbounded_channel();
     let exec = TabExec::new("ssh:web#0".into(), Server { name: "web".into(), host: "h".into(), ..Server::default() }, shell.clone(), ctx, sender);
     let copy = Transfer { direction: mitm_core::agent_control::host::Direction::Download, local: String::new(), remote: "/etc/hosts".into(), recursive: false };
-    let result = exec.transfer(copy, Duration::from_secs(5)).await;
+    let result = exec.transfer("claude", copy, Duration::from_secs(5)).await;
     assert_eq!(result, Err(ExecError::Failed(crate::features::ssh::run::NOT_CONNECTED.into())));
     assert!(!shell.exists());
 }

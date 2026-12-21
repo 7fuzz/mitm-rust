@@ -7,7 +7,7 @@ use eframe::egui;
 use mitm_core::agent_control::host::{Direction, Transfer};
 
 use super::run::SharedShell;
-use super::transfer::{self, Tools};
+use super::transfer::Tools;
 
 const USER_COPY_TIMEOUT: Duration = Duration::from_secs(900);
 
@@ -104,9 +104,9 @@ impl TransferForm {
         let direction = if self.upload { Direction::Upload } else { Direction::Download };
         let copy = Transfer { direction, local: self.local.trim().into(), remote: self.remote.trim().into(), recursive: self.folder };
         let (tx, rx) = mpsc::channel();
-        let ctx = ctx.clone();
+        let (ctx, log) = (ctx.clone(), shell.transfers().clone());
         std::thread::spawn(move || {
-            let result = transfer::copy(&target, &copy, USER_COPY_TIMEOUT, &Tools::default()).map_err(|e| e.to_string()).map(|done| match copy.direction {
+            let result = log.copy("You", &target, &copy, USER_COPY_TIMEOUT, &Tools::default()).map_err(|e| e.to_string()).map(|done| match copy.direction {
                 Direction::Upload => format!("{} -> {}", done.local, done.remote),
                 Direction::Download => format!("{} -> {}", done.remote, done.local),
             });

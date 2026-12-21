@@ -61,12 +61,13 @@ impl TabExec {
     }
 
     /// Rides on the connection the user opened; with none open it fails and opens nothing.
-    pub async fn transfer(&self, transfer: Transfer, timeout: Duration) -> Result<Transferred, ExecError> {
+    pub async fn transfer(&self, agent: &str, transfer: Transfer, timeout: Duration) -> Result<Transferred, ExecError> {
         if self.ended.load(Ordering::Relaxed) {
             return Err(ExecError::Disconnected("The session ended".into()));
         }
         let target = self.shell.target().ok_or_else(|| ExecError::Failed(super::run::NOT_CONNECTED.into()))?;
-        let copied = tokio::task::spawn_blocking(move || transfer::copy(&target, &transfer, timeout, &Tools::default())).await;
+        let (log, agent) = (self.shell.transfers().clone(), agent.to_string());
+        let copied = tokio::task::spawn_blocking(move || log.copy(&agent, &target, &transfer, timeout, &Tools::default())).await;
         match copied.map_err(|e| ExecError::Failed(e.to_string()))? {
             Ok(done) => Ok(done),
             Err(error @ transfer::Error::NotConnected(_)) => Err(ExecError::Failed(error.to_string())),
