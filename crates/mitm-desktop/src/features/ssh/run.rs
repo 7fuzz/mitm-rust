@@ -436,6 +436,9 @@ pub struct RunPanel {
     sudo_to_save: Option<String>,
     copy_form: TransferForm,
     live: LiveTunnels,
+    tab_sudo: zeroize::Zeroizing<String>,
+    sudo_draft: zeroize::Zeroizing<String>,
+    sudo_reveal: bool,
 }
 
 struct SudoPrompt {
@@ -456,6 +459,38 @@ fn mentions_sudo(block: &str) -> bool {
 }
 
 impl RunPanel {
+    /// The password this tab uses: its own when one is set in Settings, else the one saved with the server.
+    pub fn sudo_for<'a>(&'a self, server: &'a Server) -> &'a str {
+        if self.tab_sudo.is_empty() { &server.sudo_password } else { &self.tab_sudo }
+    }
+
+    fn sudo_settings(&mut self, ui: &mut egui::Ui, server: &Server) {
+        let source = match (self.tab_sudo.is_empty(), server.sudo_password.is_empty()) {
+            (false, _) => "this tab",
+            (true, false) => "server default",
+            (true, true) => "none",
+        };
+        ui.horizontal(|ui| {
+            ui.label("Sudo password");
+            ui.weak(source);
+        });
+        ui.horizontal(|ui| {
+            ui.add(egui::TextEdit::singleline(&mut *self.sudo_draft).password(!self.sudo_reveal).hint_text("For this tab only").desired_width(200.0));
+            if ui.small_button(if self.sudo_reveal { "Hide" } else { "Show" }).clicked() {
+                self.sudo_reveal = !self.sudo_reveal;
+            }
+            if ui.add_enabled(!self.sudo_draft.is_empty(), egui::Button::new("Set")).clicked() {
+                self.tab_sudo = zeroize::Zeroizing::new(std::mem::take(&mut *self.sudo_draft));
+                self.shell.forget_sudo();
+            }
+            if !self.tab_sudo.is_empty() && ui.button("Use server default").clicked() {
+                self.tab_sudo = Default::default();
+                self.shell.forget_sudo();
+            }
+        });
+        ui.separator();
+    }
+
     pub fn take_sudo_to_save(&mut self) -> Option<String> {
         self.sudo_to_save.take()
     }
@@ -489,6 +524,7 @@ impl RunPanel {
         self.live.sync(&self.shell, &server.tunnels, ui.ctx());
         ui.separator();
         if self.view == View::Settings {
+            self.sudo_settings(ui, server);
             settings(ui);
             return;
         }
@@ -594,8 +630,9 @@ impl RunPanel {
     fn start(&mut self, ctx: &egui::Context, server: &Server) -> Result<(), String> {
         let block = self.input.trim_end().to_string();
         if mentions_sudo(&block) && !self.shell.has_sudo() {
-            if !server.sudo_password.is_empty() {
-                self.begin(ctx, server, block, Some(&server.sudo_password))?;
+            let saved = self.sudo_for(server).to_string();
+            if !saved.is_empty() {
+                self.begin(ctx, server, block, Some(&saved))?;
                 self.input.clear();
                 return Ok(());
             }
@@ -1013,6 +1050,17 @@ mod tests {
         assert!(batch.contains(&"ControlPath=/run/x/%C".to_string()));
         assert!(batch.contains(&"BatchMode=yes".to_string()));
         assert!(!connection_options(dir, true).contains(&"BatchMode=yes".to_string()));
+    }
+
+    #[test]
+    fn a_tab_password_wins_over_the_server_default_until_it_is_dropped() {
+        let server = Server { sudo_password: "default".into(), ..Server::default() };
+        let mut panel = RunPanel::default();
+        assert_eq!(panel.sudo_for(&server), "default");
+        panel.tab_sudo = zeroize::Zeroizing::new("mine".into());
+        assert_eq!(panel.sudo_for(&server), "mine");
+        panel.tab_sudo = Default::default();
+        assert_eq!(panel.sudo_for(&server), "default");
     }
 
     #[test]

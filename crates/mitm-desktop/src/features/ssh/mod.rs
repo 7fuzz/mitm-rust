@@ -152,6 +152,7 @@ impl SshState {
             let tab = tab_id(open.id, &open.server.name);
             let exec = open.exec.get_or_insert_with(|| agent_exec::TabExec::new(tab.clone(), open.server.clone(), open.runs.shell(), ctx.clone(), sender.clone()));
             exec.set_ended(open.session.is_exited());
+            exec.set_sudo_password(open.runs.sudo_for(&open.server));
             tabs.push(TabInfo { tab: tab.clone(), server: open.server.name.clone(), connected: !open.session.is_exited() });
             execs.insert(tab, exec.clone());
         }
@@ -239,6 +240,8 @@ impl SshState {
                 open.server.forward_key = saved.forward_key.clone();
                 open.server.forward_runs = saved.forward_runs;
                 open.server.forward_material = saved.forward_material.clone();
+                open.server.login_key = saved.login_key.clone();
+                open.server.login_material = saved.login_material.clone();
             }
         }
     }
@@ -248,7 +251,7 @@ impl SshState {
     }
 
     fn open(&mut self, ctx: &egui::Context, server: &Server) {
-        if server.passphrase.is_empty() && !launch::key_opens_with(server, "") {
+        if server.login().passphrase.is_empty() && !launch::key_opens_with(server, "") {
             self.passphrase_prompt = Some(PassphrasePrompt { server: server.clone(), passphrase: String::new(), error: None, reveal: false, focused: false });
         } else {
             self.open_session(ctx, server);

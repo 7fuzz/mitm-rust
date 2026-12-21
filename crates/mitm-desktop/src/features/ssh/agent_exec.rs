@@ -39,7 +39,10 @@ impl TabExec {
     }
 
     pub fn set_sudo_password(&self, password: &str) {
-        *self.sudo_password.lock().unwrap() = password.to_string();
+        let mut held = self.sudo_password.lock().unwrap();
+        if *held != password {
+            *held = password.to_string();
+        }
     }
 
     pub fn shell(&self) -> &SharedShell {
