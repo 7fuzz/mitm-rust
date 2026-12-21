@@ -381,6 +381,7 @@ impl SshState {
                 let tab = tab_id(open.id, &open.server.name);
                 let refused: Vec<_> = self.agent.as_ref().map(|a| a.journal.recent(Some(&tab), 200)).unwrap_or_default().into_iter().filter(|e| run::is_refusal(e.outcome)).collect();
                 let keys = self.agent.as_ref().map(|a| a.grants.key_history(&tab)).unwrap_or_default();
+                let connected = open.runs.connected();
                 let (agent_ui, grants) = (&mut open.agent, self.agent.as_ref().map(|a| &a.grants));
                 egui::Panel::bottom("ssh_run").resizable(true).default_size(280.0).show(ui, |ui| {
                     open.runs.show(
@@ -390,7 +391,7 @@ impl SshState {
                         &keys,
                         |ui| {
                             if let Some(grants) = grants {
-                                agent_ui.show(ui, grants, &tab);
+                                agent_ui.show(ui, grants, &tab, connected);
                             }
                         },
                         |ui| {

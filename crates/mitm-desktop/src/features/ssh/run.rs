@@ -497,6 +497,10 @@ impl RunPanel {
         ui.separator();
     }
 
+    pub fn connected(&self) -> bool {
+        self.shell.connected()
+    }
+
     pub fn take_sudo_to_save(&mut self) -> Option<String> {
         self.sudo_to_save.take()
     }

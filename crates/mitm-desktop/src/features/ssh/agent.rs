@@ -126,14 +126,14 @@ impl AgentUi {
         self.granted(grants, tab);
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, grants: &Grants, tab: &str) {
+    pub fn show(&mut self, ui: &mut egui::Ui, grants: &Grants, tab: &str, connected: bool) {
         match self.granted(grants, tab) {
             Some((agent, mode)) => self.granted_view(ui, grants, tab, &agent, mode),
-            None => self.enable_view(ui, grants, tab),
+            None => self.enable_view(ui, grants, tab, connected),
         }
     }
 
-    fn enable_view(&mut self, ui: &mut egui::Ui, grants: &Grants, tab: &str) {
+    fn enable_view(&mut self, ui: &mut egui::Ui, grants: &Grants, tab: &str, connected: bool) {
         ui.add(egui::TextEdit::singleline(&mut self.name).hint_text("Agent name").char_limit(40));
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut self.passphrase).password(!self.reveal).hint_text("Passphrase"));
@@ -155,9 +155,13 @@ impl AgentUi {
                 ui.selectable_value(&mut self.expiry, expiry, expiry.label());
             }
         });
-        let ready = !self.name.trim().is_empty() && !self.passphrase.trim().is_empty();
-        if ui.add_enabled(ready, egui::Button::new("Enable")).on_disabled_hover_text("Name and passphrase are required").clicked() {
+        let ready = !self.name.trim().is_empty() && !self.passphrase.trim().is_empty() && connected;
+        let why = if connected { "Name and passphrase are required" } else { "Press Connect first; an agent can only use an open connection" };
+        if ui.add_enabled(ready, egui::Button::new("Enable")).on_disabled_hover_text(why).clicked() {
             self.enable(grants, tab);
+        }
+        if !connected {
+            ui.weak("Connect first");
         }
         if let Some(error) = &self.error {
             ui.colored_label(ui.visuals().error_fg_color, error);
