@@ -1,4 +1,4 @@
-use crate::input::{clipboard_action, cut_is_ctrl_x, key_bytes, paste_payload, ClipboardAction};
+use crate::input::{clipboard_action, clipboard_event_is_ctrl_key, key_bytes, paste_payload, ClipboardAction};
 use crate::primary;
 use crate::session::Session;
 use crate::theme::Theme;
@@ -59,27 +59,25 @@ fn clear_selection(session: &Session) {
     session.term.lock().unwrap().selection = None;
 }
 
+fn send_control(session: &Session, byte: u8) {
+    clear_selection(session);
+    session.term.lock().unwrap().scroll_display(Scroll::Bottom);
+    session.write(&[byte]);
+}
+
 fn handle_keyboard(ui: &egui::Ui, session: &Session) {
     let events = ui.input(|i| i.events.clone());
     let alt = ui.input(|i| i.modifiers.alt);
     let mode = *session.term.lock().unwrap().mode();
-    let has_selection = selected_text(session).is_some();
     let modifiers = ui.input(|i| i.modifiers);
-    let ctrl_x_key = events.iter().any(|e| matches!(e, Event::Key { key: Key::X, pressed: true, modifiers, .. } if modifiers.ctrl));
+    let key_arrived = |wanted: Key| events.iter().any(|e| matches!(e, Event::Key { key, pressed: true, modifiers, .. } if *key == wanted && modifiers.ctrl));
+    let (ctrl_x_key, ctrl_c_key) = (key_arrived(Key::X), key_arrived(Key::C));
     for event in events {
         match event {
             Event::Paste(text) => write_paste(session, &text),
-            Event::Cut if cut_is_ctrl_x(modifiers, ctrl_x_key) => {
-                clear_selection(session);
-                session.term.lock().unwrap().scroll_display(Scroll::Bottom);
-                session.write(&[0x18]);
-            }
-            Event::Key { key, pressed: true, modifiers, .. } => match clipboard_action(key, modifiers, has_selection) {
-                Some(ClipboardAction::Copy) => copy_selection(session),
-                Some(ClipboardAction::CopyAndClear) => {
-                    copy_selection(session);
-                    clear_selection(session);
-                }
+            Event::Cut if clipboard_event_is_ctrl_key(modifiers, ctrl_x_key) => send_control(session, 0x18),
+            Event::Copy if clipboard_event_is_ctrl_key(modifiers, ctrl_c_key) => send_control(session, 0x03),
+            Event::Key { key, pressed: true, modifiers, .. } => match clipboard_action(key, modifiers) {
                 Some(ClipboardAction::Paste) => paste(session),
                 Some(ClipboardAction::Ignore) => {}
                 None => {

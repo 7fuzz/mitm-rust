@@ -63,28 +63,25 @@ pub(crate) fn key_bytes(key: Key, m: Modifiers, mode: TermMode) -> Option<Vec<u8
 }
 
 pub(crate) enum ClipboardAction {
-    Copy,
-    CopyAndClear,
     Paste,
     /// The key's work is done elsewhere, so it must not reach the shell as a control byte.
     Ignore,
 }
 
-/// Windows Terminal's rules: Ctrl+C copies when something is selected and otherwise interrupts; Ctrl+V pastes.
-/// Pastes from Ctrl+V and Ctrl+Shift+V arrive as `Event::Paste`, so those keys only need swallowing.
-pub(crate) fn clipboard_action(key: Key, m: Modifiers, has_selection: bool) -> Option<ClipboardAction> {
+/// Copying is only the right click, so Ctrl+C always interrupts, selection or not. Ctrl+V pastes; pastes from Ctrl+V
+/// and Ctrl+Shift+V arrive as `Event::Paste`, so those keys only need swallowing.
+pub(crate) fn clipboard_action(key: Key, m: Modifiers) -> Option<ClipboardAction> {
     match key {
-        Key::C if m.ctrl && m.shift => Some(ClipboardAction::Copy),
-        Key::C if m.ctrl && has_selection => Some(ClipboardAction::CopyAndClear),
         Key::V if m.ctrl => Some(ClipboardAction::Ignore),
         Key::Insert if m.shift && !m.ctrl => Some(ClipboardAction::Paste),
         _ => None,
     }
 }
 
-/// egui-winit turns Ctrl+X into `Event::Cut` and drops the key itself, so programs that use Ctrl+X (nano's exit)
-/// would never see it. It is sent on as the control byte unless the key event arrived as well.
-pub(crate) fn cut_is_ctrl_x(m: Modifiers, key_event_arrived: bool) -> bool {
+/// egui-winit turns Ctrl+X and Ctrl+C into `Event::Cut` and `Event::Copy` and may drop the key itself, so programs that
+/// use them (nano's exit, an interrupt) would never see it. They are sent on as the control byte unless the key event
+/// arrived as well.
+pub(crate) fn clipboard_event_is_ctrl_key(m: Modifiers, key_event_arrived: bool) -> bool {
     m.ctrl && !m.shift && !m.alt && !key_event_arrived
 }
 
@@ -131,36 +128,34 @@ mod tests {
         assert_eq!(key_bytes(Key::Enter, Modifiers::ALT, TermMode::empty()), Some(b"\x1b\r".to_vec()));
     }
 
-    fn action(key: Key, m: Modifiers, has_selection: bool) -> Option<&'static str> {
-        clipboard_action(key, m, has_selection).map(|a| match a {
-            ClipboardAction::Copy => "copy",
-            ClipboardAction::CopyAndClear => "copy and clear",
+    fn action(key: Key, m: Modifiers) -> Option<&'static str> {
+        clipboard_action(key, m).map(|a| match a {
             ClipboardAction::Paste => "paste",
             ClipboardAction::Ignore => "ignore",
         })
     }
 
     #[test]
-    fn ctrl_c_copies_only_with_a_selection_and_otherwise_interrupts() {
-        assert_eq!(action(Key::C, Modifiers::CTRL, true), Some("copy and clear"));
-        assert_eq!(action(Key::C, Modifiers::CTRL, false), None);
-        assert_eq!(action(Key::C, Modifiers::CTRL | Modifiers::SHIFT, false), Some("copy"));
+    fn ctrl_c_never_copies_so_it_always_interrupts() {
+        for m in [Modifiers::CTRL, Modifiers::CTRL | Modifiers::SHIFT] {
+            assert_eq!(action(Key::C, m), None);
+        }
     }
 
     #[test]
     fn a_cut_event_is_ctrl_x_for_the_program_unless_the_key_came_too() {
-        assert!(cut_is_ctrl_x(Modifiers::CTRL, false));
-        assert!(!cut_is_ctrl_x(Modifiers::CTRL, true));
-        assert!(!cut_is_ctrl_x(Modifiers::CTRL | Modifiers::SHIFT, false));
-        assert!(!cut_is_ctrl_x(NONE, false));
+        assert!(clipboard_event_is_ctrl_key(Modifiers::CTRL, false));
+        assert!(!clipboard_event_is_ctrl_key(Modifiers::CTRL, true));
+        assert!(!clipboard_event_is_ctrl_key(Modifiers::CTRL | Modifiers::SHIFT, false));
+        assert!(!clipboard_event_is_ctrl_key(NONE, false));
     }
 
     #[test]
     fn ctrl_v_never_reaches_the_shell_as_a_control_byte() {
-        assert_eq!(action(Key::V, Modifiers::CTRL, false), Some("ignore"));
-        assert_eq!(action(Key::V, Modifiers::CTRL | Modifiers::SHIFT, false), Some("ignore"));
-        assert_eq!(action(Key::Insert, Modifiers::SHIFT, false), Some("paste"));
-        assert_eq!(action(Key::V, NONE, false), None);
+        assert_eq!(action(Key::V, Modifiers::CTRL), Some("ignore"));
+        assert_eq!(action(Key::V, Modifiers::CTRL | Modifiers::SHIFT), Some("ignore"));
+        assert_eq!(action(Key::Insert, Modifiers::SHIFT), Some("paste"));
+        assert_eq!(action(Key::V, NONE), None);
     }
 
     #[test]
