@@ -60,7 +60,7 @@ impl App {
             return ssh.secret.is_empty();
         }
         match self.linked_server(&ssh.server) {
-            Ok(server) => server.passphrase.is_empty() && !crate::features::ssh::launch::key_opens_with(&server, ""),
+            Ok(server) => server.login().passphrase.is_empty() && !crate::features::ssh::launch::key_opens_with(&server, ""),
             Err(_) => false,
         }
     }

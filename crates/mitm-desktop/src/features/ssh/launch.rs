@@ -18,6 +18,7 @@ static PROBE_TAG: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::n
 /// UI instead of the terminal. Servers without a key, or a machine without `ssh-keygen`, count as fine: ssh then
 /// prompts for itself.
 pub fn key_opens_with(server: &Server, passphrase: &str) -> bool {
+    let server = &server.login();
     let mut _guard = None;
     let path = if !server.key_path.is_empty() {
         expand_home(&server.key_path, std::env::var_os("HOME"))
@@ -78,6 +79,7 @@ fn forward_option(server: &Server) -> Result<Option<String>, String> {
 }
 
 fn prepare_with(server: &Server, askpass_tag: u16, forward: bool) -> Result<Launch, String> {
+    let server = &server.login();
     let key = if server.key_path.is_empty() && !server.private_key.is_empty() {
         Some(KeyFile::write(&server.private_key)?)
     } else {

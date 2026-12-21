@@ -46,6 +46,14 @@ impl ServerForm {
             ui.label("Port");
             ui.add(egui::TextEdit::singleline(&mut self.port).hint_text("22"));
             ui.end_row();
+            ui.label("Login key");
+            egui::ComboBox::from_id_salt("ssh_login_key").selected_text(if self.server.login_key.is_empty() { "none" } else { self.server.login_key.as_str() }).show_ui(ui, |ui| {
+                ui.selectable_value(&mut self.server.login_key, String::new(), "none");
+                for name in &self.keys {
+                    ui.selectable_value(&mut self.server.login_key, name.clone(), name);
+                }
+            });
+            ui.end_row();
             ui.label("Key file");
             ui.add(egui::TextEdit::singleline(&mut self.server.key_path).hint_text("path to an existing key"));
             ui.end_row();
@@ -98,7 +106,9 @@ impl ServerForm {
             ui.end_row();
         });
         self.tunnels(ui);
-        if !self.server.key_path.is_empty() && !self.server.private_key.is_empty() {
+        if !self.server.login_key.is_empty() {
+            ui.label(RichText::new("The login key is used; the key file and pasted key are ignored.").weak().small());
+        } else if !self.server.key_path.is_empty() && !self.server.private_key.is_empty() {
             ui.label(RichText::new("The key file is used; the pasted key is ignored.").weak().small());
         }
         let valid = !self.server.name.trim().is_empty() && !self.server.host.trim().is_empty() && (self.server.forward != Forward::App || !self.server.forward_key.is_empty());

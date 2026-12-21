@@ -162,7 +162,7 @@ impl Worker {
             Err(e) => return Attempt::Failed(e),
         };
         let mut command = Command::new(&self.program);
-        command.args(forward_args(&launch.args, &self.tunnel, !self.server.passphrase.is_empty()));
+        command.args(forward_args(&launch.args, &self.tunnel, !self.server.login().passphrase.is_empty()));
         command.envs(launch.env.iter().cloned()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
         let mut child = match command.spawn() {
             Ok(child) => child,

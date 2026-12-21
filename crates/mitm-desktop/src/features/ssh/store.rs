@@ -66,6 +66,25 @@ pub struct Server {
     pub forward_runs: bool,
     /// Looked up from `forward_key` when servers are loaded; never saved with the server.
     pub forward_material: Option<Key>,
+    /// Name of the saved key that logs in to this server, instead of the key fields on the server itself.
+    pub login_key: String,
+    /// Looked up from `login_key` when servers are loaded; never saved with the server.
+    pub login_material: Option<Key>,
+}
+
+impl Server {
+    /// The server as ssh logs in to it: the chosen saved key replaces the server's own key fields. A key without a
+    /// passphrase keeps the one typed for this connection.
+    pub fn login(&self) -> Server {
+        let Some(key) = &self.login_material else { return self.clone() };
+        let mut server = self.clone();
+        server.key_path = key.key_path.clone();
+        server.private_key = key.private_key.clone();
+        if !key.passphrase.is_empty() {
+            server.passphrase = key.passphrase.clone();
+        }
+        server
+    }
 }
 
 fn text(key: &str, value: impl ToString) -> Field {
@@ -89,6 +108,7 @@ fn fields_for(server: &Server) -> Vec<Field> {
         text("forward", server.forward.name()),
         text("forward_key", &server.forward_key),
         text("forward_runs", if server.forward_runs { "true" } else { "" }),
+        text("login_key", &server.login_key),
     ]
 }
 
@@ -113,6 +133,8 @@ fn server_from(credential: &Credential) -> Option<Server> {
         forward_key: get("forward_key"),
         forward_runs: get("forward_runs") == "true",
         forward_material: None,
+        login_key: get("login_key"),
+        login_material: None,
     })
 }
 
@@ -158,6 +180,9 @@ pub fn load_servers(db: &Db) -> Result<Vec<Server>, String> {
     let mut servers: Vec<Server> = entries.iter().filter(|c| key_from(c).is_none()).filter_map(server_from).collect();
     for server in servers.iter_mut().filter(|s| s.forward == Forward::App) {
         server.forward_material = keys.iter().find(|k| k.name.eq_ignore_ascii_case(&server.forward_key)).cloned();
+    }
+    for server in servers.iter_mut().filter(|s| !s.login_key.is_empty()) {
+        server.login_material = keys.iter().find(|k| k.name.eq_ignore_ascii_case(&server.login_key)).cloned();
     }
     Ok(servers)
 }
@@ -236,6 +261,8 @@ use super::*;
             forward_key: String::new(),
             forward_runs: true,
             forward_material: None,
+            login_key: String::new(),
+            login_material: None,
         }
     }
 
@@ -254,6 +281,27 @@ use super::*;
         delete_key(&db, "dev-pull").unwrap();
         assert!(load_keys(&db).unwrap().is_empty());
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_server_logs_in_with_a_saved_key_without_copying_it_into_itself() {
+        let (db, dir) = temp_db();
+        let key = Key { name: "prod-login".into(), key_path: String::new(), private_key: "PROD".into(), passphrase: "pw".into() };
+        save_key(&db, None, &key).unwrap();
+        save_server(&db, None, &Server { login_key: "PROD-LOGIN".into(), private_key: "OWN".into(), ..server("web1") }).unwrap();
+        let loaded = load_servers(&db).unwrap();
+        assert_eq!(loaded[0].private_key, "OWN");
+        let login = loaded[0].login();
+        assert_eq!((login.private_key.as_str(), login.passphrase.as_str()), ("PROD", "pw"));
+        save_server(&db, Some("web1"), &loaded[0]).unwrap();
+        assert_eq!(load_servers(&db).unwrap()[0].private_key, "OWN");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_login_key_falls_back_to_the_servers_own_fields() {
+        let server = Server { login_key: "gone".into(), private_key: "OWN".into(), ..Server::default() };
+        assert_eq!(server.login().private_key, "OWN");
     }
 
     #[test]
