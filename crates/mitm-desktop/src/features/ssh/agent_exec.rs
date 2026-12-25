@@ -9,7 +9,7 @@ use tokio::sync::{mpsc, oneshot};
 use zeroize::Zeroize;
 
 use super::host::UiEvent;
-use super::run::{Run, SharedShell, Status};
+use super::run::{mentions_sudo, Run, SharedShell, Status};
 use super::store::Server;
 use super::transfer::{self, Tools};
 
@@ -187,7 +187,7 @@ fn agent_result(run: &Run, timed_out: bool) -> Option<Result<RunOutput, ExecErro
         Status::Failed(error) => Some(Err(ExecError::Disconnected(error.clone()))),
         Status::Exited(None) if timed_out => Some(Err(ExecError::TimedOut)),
         Status::Exited(None) => Some(Err(ExecError::Disconnected("The shell was stopped".into()))),
-        Status::Exited(Some(code)) if *code != 0 && asks_for_sudo_password(&run.output) => Some(Err(ExecError::SudoNeedsPassword)),
+        Status::Exited(Some(code)) if (*code != 0 || mentions_sudo(&run.block)) && asks_for_sudo_password(&run.output) => Some(Err(ExecError::SudoNeedsPassword)),
         Status::Exited(code) => Some(Ok(RunOutput { text: strip_ansi(&run.output), exit: *code, truncated: run.truncated })),
     }
 }

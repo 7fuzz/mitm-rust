@@ -460,7 +460,7 @@ impl Drop for SudoPrompt {
     }
 }
 
-fn mentions_sudo(block: &str) -> bool {
+pub(super) fn mentions_sudo(block: &str) -> bool {
     block.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '-')).any(|word| word == "sudo")
 }
 

@@ -177,6 +177,15 @@ async fn a_command_that_needs_sudo_waits_for_the_password_then_runs_and_the_pass
 }
 
 #[tokio::test]
+async fn sudo_failing_behind_a_pipe_still_gets_the_password() {
+    let mut rig = fake_sudo_rig();
+    let asking = answer_sudo(&mut rig, Some("hunter2"));
+    let out = rig.exec.run("claude", "sudo echo rooted | head -3", WAIT).await.unwrap();
+    rig.events = asking.await.unwrap();
+    assert_eq!(out.text, "rooted\n");
+}
+
+#[tokio::test]
 async fn declining_the_prompt_or_a_wrong_password_reports_sudo_needs_password() {
     let mut rig = fake_sudo_rig();
     let asking = answer_sudo(&mut rig, None);
