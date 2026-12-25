@@ -8,6 +8,7 @@ pub struct ServerForm {
     server: Server,
     port: String,
     tags: String,
+    alt_hosts: String,
     show_passphrase: bool,
     show_sudo: bool,
     keys: Vec<String>,
@@ -19,6 +20,7 @@ impl ServerForm {
             previous,
             port: server.port.map(|p| p.to_string()).unwrap_or_default(),
             tags: server.tags.join(", "),
+            alt_hosts: server.alt_hosts.join(", "),
             server,
             show_passphrase: false,
             show_sudo: false,
@@ -39,6 +41,9 @@ impl ServerForm {
             ui.end_row();
             ui.label("Host");
             ui.text_edit_singleline(&mut self.server.host);
+            ui.end_row();
+            ui.label("Other hosts");
+            ui.add(egui::TextEdit::singleline(&mut self.alt_hosts).hint_text("comma separated; right-click the server to use one"));
             ui.end_row();
             ui.label("User");
             ui.text_edit_singleline(&mut self.server.user);
@@ -165,6 +170,7 @@ impl ServerForm {
         self.server.tags = self.tags.split(',').map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).collect();
         self.server.name = self.server.name.trim().to_string();
         self.server.host = self.server.host.trim().to_string();
+        self.server.alt_hosts = self.alt_hosts.split(',').map(|h| h.trim().to_string()).filter(|h| !h.is_empty() && *h != self.server.host).collect();
         for tunnel in &mut self.server.tunnels {
             tunnel.name = tunnel.name.trim().to_string();
             tunnel.remote_host = tunnel.remote_host.trim().to_string();
@@ -186,6 +192,13 @@ mod tests {
         assert_eq!(previous.as_deref(), Some("old"));
         assert_eq!((server.name.as_str(), server.host.as_str(), server.port), ("web", "h", Some(2222)));
         assert_eq!(server.tags, vec!["prod", "web"]);
+    }
+
+    #[test]
+    fn other_hosts_are_trimmed_and_never_repeat_the_default() {
+        let mut form = ServerForm::new(None, Server { name: "web".into(), host: "h".into(), ..Server::default() });
+        form.alt_hosts = " 10.0.0.2, h ,,vpn ".into();
+        assert_eq!(form.finish().1.alt_hosts, vec!["10.0.0.2", "vpn"]);
     }
 
     #[test]

@@ -10,6 +10,7 @@ use super::tunnel_run::Status;
 use super::SshState;
 use crate::ui::icons;
 use crate::widgets::button::icon_button;
+use crate::widgets::reorder;
 use crate::widgets::search::search_field;
 
 const ROW_HEIGHT: f32 = 24.0;
@@ -24,8 +25,10 @@ enum TunnelAction {
 
 enum Action {
     Open(Server),
+    OpenVia(Server, String),
     Edit(Server),
     Delete(String),
+    Move { dragged: String, target: String, after: bool },
 }
 
 impl SshState {
@@ -79,7 +82,15 @@ impl SshState {
         });
         match action {
             Some(Action::Open(server)) => self.open(ui.ctx(), &server),
+            Some(Action::OpenVia(server, host)) => self.open(ui.ctx(), &Server { host, ..server }),
             Some(Action::Edit(server)) => self.form = Some(ServerForm::new(Some(server.name.clone()), server).with_keys(self.key_names())),
+            Some(Action::Move { dragged, target, after }) => {
+                let names: Vec<String> = self.servers.iter().map(|s| s.name.clone()).collect();
+                if let Err(e) = store::reorder_servers(db, &reorder::moved(&names, &dragged, &target, after)) {
+                    self.error = Some(e);
+                }
+                self.reload(db);
+            }
             Some(Action::Delete(name)) => {
                 if let Err(e) = store::delete_server(db, &name) {
                     self.error = Some(e);
@@ -197,6 +208,7 @@ fn matches(server: &Server, filter: &str) -> bool {
     filter.is_empty()
         || server.name.to_lowercase().contains(filter)
         || server.host.to_lowercase().contains(filter)
+        || server.alt_hosts.iter().any(|h| h.to_lowercase().contains(filter))
         || server.tags.iter().any(|t| t.to_lowercase().contains(filter))
 }
 
@@ -242,10 +254,11 @@ fn tunnel_row(ui: &mut egui::Ui, server: &Server, tunnel: &Tunnel, status: Optio
 
 /// The actions sit in a fixed-width strip, so the row never depends on its content's width.
 fn server_row(ui: &mut egui::Ui, server: &Server) -> Option<Action> {
-    let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Sense::click());
+    let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Sense::click_and_drag());
     if row.hovered() {
         ui.painter().rect_filled(rect, 4, ui.visuals().widgets.hovered.weak_bg_fill);
     }
+    let dropped = reorder::row(ui, &row, "ssh_servers", &server.name);
     let text_rect = egui::Rect::from_min_max(
         egui::pos2(rect.left() + 8.0, rect.top()),
         egui::pos2((rect.right() - ACTIONS_WIDTH).max(rect.left() + 8.0), rect.bottom()),
@@ -273,6 +286,19 @@ fn server_row(ui: &mut egui::Ui, server: &Server) -> Option<Action> {
     }
     if action.is_none() && row.clicked() {
         action = Some(Action::Open(server.clone()));
+    }
+    if !server.alt_hosts.is_empty() {
+        row.context_menu(|ui| {
+            for host in std::iter::once(&server.host).chain(&server.alt_hosts) {
+                if ui.button(format!("Connect via {host}")).clicked() {
+                    action = Some(Action::OpenVia(server.clone(), host.clone()));
+                    ui.close();
+                }
+            }
+        });
+    }
+    if let Some((dragged, after)) = dropped {
+        action = Some(Action::Move { dragged, target: server.name.clone(), after });
     }
     action
 }

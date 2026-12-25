@@ -51,6 +51,8 @@ pub struct Key {
 pub struct Server {
     pub name: String,
     pub host: String,
+    /// Other addresses of the same server, offered from the right-click menu when the default one is unreachable.
+    pub alt_hosts: Vec<String>,
     pub user: String,
     pub port: Option<u16>,
     pub private_key: String,
@@ -98,6 +100,7 @@ fn secret(key: &str, value: &str) -> Field {
 fn fields_for(server: &Server) -> Vec<Field> {
     vec![
         text("host", &server.host),
+        text("alt_hosts", server.alt_hosts.join(", ")),
         text("user", &server.user),
         text("port", server.port.map(|p| p.to_string()).unwrap_or_default()),
         secret("private_key", &server.private_key),
@@ -121,6 +124,7 @@ fn server_from(credential: &Credential) -> Option<Server> {
     Some(Server {
         name: credential.name.clone(),
         host,
+        alt_hosts: get("alt_hosts").split(',').map(|h| h.trim().to_string()).filter(|h| !h.is_empty()).collect(),
         user: get("user"),
         port: get("port").parse().ok(),
         private_key: get("private_key"),
@@ -225,6 +229,16 @@ pub fn save_server(db: &Db, previous: Option<&str>, server: &Server) -> Result<(
     save_entry(db, previous, &server.name, fields_for(server), server.tags.clone(), "server")
 }
 
+/// Puts the named servers in this order; keys and any others keep their place after them.
+pub fn reorder_servers(db: &Db, names: &[String]) -> Result<(), String> {
+    let vault = vault_id(db)?;
+    let mut ids = Vec::new();
+    for name in names {
+        ids.extend(existing(db, &vault, name)?.map(|c| c.id));
+    }
+    credentials::reorder_credentials(db, &vault, &ids).map_err(|e| e.to_string())
+}
+
 pub fn delete_server(db: &Db, name: &str) -> Result<(), String> {
     let vault = vault_id(db)?;
     match existing(db, &vault, name)? {
@@ -249,6 +263,7 @@ use super::*;
         Server {
             name: name.into(),
             host: "10.0.0.5".into(),
+            alt_hosts: vec!["10.0.1.5".into(), "vpn.example".into()],
             user: "deploy".into(),
             port: Some(2222),
             private_key: "-----BEGIN KEY-----\nabc\n-----END KEY-----\n".into(),
@@ -332,6 +347,18 @@ use super::*;
 
         delete_server(&db, "web-2").unwrap();
         assert!(load_servers(&db).unwrap().is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn servers_load_in_the_order_they_were_arranged() {
+        let (db, dir) = temp_db();
+        for name in ["a", "b", "c"] {
+            save_server(&db, None, &server(name)).unwrap();
+        }
+        reorder_servers(&db, &["c".into(), "a".into(), "b".into()]).unwrap();
+        let order: Vec<String> = load_servers(&db).unwrap().into_iter().map(|s| s.name).collect();
+        assert_eq!(order, ["c", "a", "b"]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
