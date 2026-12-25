@@ -45,6 +45,7 @@ pub const PLAY: &str = "\u{E3D0}";
 pub const PLUS: &str = "\u{E3D4}";
 pub const QR_CODE: &str = "\u{E3E6}";
 pub const ROWS: &str = "\u{E5A2}";
+pub const SIDEBAR_SIMPLE: &str = "\u{E466}";
 pub const STOP: &str = "\u{E46C}";
 pub const SUN: &str = "\u{E472}";
 pub const TRASH: &str = "\u{E4A6}";

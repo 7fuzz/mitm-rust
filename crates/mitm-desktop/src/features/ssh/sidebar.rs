@@ -70,6 +70,26 @@ impl SshState {
                 None => {}
             }
         }
+        let mut open_group = None;
+        let mut edit_group = None;
+        let mut delete_group = None;
+        egui::CollapsingHeader::new(format!("Groups ({})", self.groups.len())).id_salt("ssh_groups").default_open(true).show(ui, |ui| {
+            for group in &self.groups {
+                ui.horizontal(|ui| {
+                    if ui.button(if group.agent { format!("{} · {}", group.name, super::agent::mode_label(group.mode)) } else { group.name.clone() }).on_hover_text(if group.agent { format!("Open {} servers · agent {}", group.servers.len(), super::agent::mode_label(group.mode)) } else { format!("Open {} servers · agent off", group.servers.len()) }).clicked() { open_group = Some(group.clone()); }
+                    if icon_button(ui, icons::PENCIL_SIMPLE, "Edit group").clicked() { edit_group = Some(group.clone()); }
+                    if icon_button(ui, icons::TRASH, "Delete saved group").clicked() { delete_group = Some(group.id.clone()); }
+                });
+            }
+            if ui.small_button("New group").clicked() { edit_group = Some(super::groups::Group::default()); }
+        });
+        if let Some(group) = open_group { self.launch_group(ui.ctx(), db, group); }
+        if let Some(group) = edit_group { self.group_editor = Some(super::groups::Editor { group, error: None }); }
+        if let Some(id) = delete_group {
+            let mut groups = self.groups.clone();
+            groups.retain(|g| g.id != id);
+            match super::groups::save(db, &groups) { Ok(()) => self.groups = groups, Err(e) => self.error = Some(e) }
+        }
         let filter = self.filter.trim().to_lowercase();
         let mut action = None;
         egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {

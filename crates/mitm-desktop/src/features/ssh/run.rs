@@ -187,6 +187,7 @@ pub(super) struct RunShell {
     /// Whether this shell holds a sudo password; it lives only as long as the shell does.
     pub(super) has_sudo: bool,
     target: Option<Target>,
+    owned_control: bool,
     _keep: Box<dyn Send>,
 }
 
@@ -204,11 +205,12 @@ impl RunShell {
         pump(child.stdout.take().expect("stdout piped"), &shared, ctx, true);
         pump(child.stderr.take().expect("stderr piped"), &shared, ctx, false);
         stdin.write_all(b"exec 2>&1\nexport PAGER=cat SYSTEMD_PAGER=cat GIT_PAGER=cat\n").map_err(|e| e.to_string())?;
-        Ok(Self { child, stdin, shared, has_sudo: false, target: None, _keep: Box::new(keep) })
+        Ok(Self { child, stdin, shared, has_sudo: false, target: None, owned_control: false, _keep: Box::new(keep) })
     }
 
-    fn connected_to(mut self, target: Target) -> Self {
+    fn connected_to(mut self, target: Target, owned_control: bool) -> Self {
         self.target = Some(target);
+        self.owned_control = owned_control;
         self
     }
 
@@ -235,6 +237,12 @@ impl Drop for RunShell {
         self.shared.killed.store(true, Ordering::Relaxed);
         let _ = self.child.kill();
         let _ = self.child.wait();
+        // Group sockets are private to this tab, so also stop a persisted master after its shell exits.
+        if self.owned_control {
+            if let Some(target) = &self.target {
+                let _ = Command::new("ssh").args(target.exit_args()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+            }
+        }
         // A grandchild can keep the output pipe open after the shell is gone, so the run is ended here.
         self.shared.ended();
     }
@@ -242,12 +250,12 @@ impl Drop for RunShell {
 
 /// The run shell, held by the panel and by the agent's worker so either can use it without the other being awake.
 #[derive(Clone, Default)]
-pub struct SharedShell(Arc<Mutex<Option<RunShell>>>, TransferLog);
+pub struct SharedShell(Arc<Mutex<Option<RunShell>>>, TransferLog, Option<PathBuf>);
 
 impl SharedShell {
     #[cfg(test)]
     pub(super) fn with(shell: RunShell) -> Self {
-        Self(Arc::new(Mutex::new(Some(shell))), TransferLog::default())
+        Self(Arc::new(Mutex::new(Some(shell))), TransferLog::default(), None)
     }
 
     pub(super) fn transfers(&self) -> &TransferLog {
@@ -257,8 +265,9 @@ impl SharedShell {
     pub(super) fn submit(&self, server: &Server, ctx: &egui::Context, block: &str, events: mpsc::Sender<Event>) -> Result<(), String> {
         let mut slot = self.0.lock().unwrap();
         if !slot.as_ref().is_some_and(RunShell::alive) {
-            let (command, launch) = command_for(server)?;
-            *slot = Some(RunShell::spawn(command, launch, ctx)?.connected_to(Target::of(server, &runtime_dir())));
+            let dir = self.2.clone().unwrap_or_else(runtime_dir);
+            let (command, launch) = command_for_at(server, &dir)?;
+            *slot = Some(RunShell::spawn(command, launch, ctx)?.connected_to(Target::of(server, &dir), self.2.is_some()));
         }
         slot.as_mut().expect("shell started").submit(block, events)
     }
@@ -276,8 +285,9 @@ impl SharedShell {
     pub(super) fn connect(&self, server: &Server, ctx: &egui::Context) -> Result<(), String> {
         let mut slot = self.0.lock().unwrap();
         if !slot.as_ref().is_some_and(RunShell::alive) {
-            let (command, launch) = command_for(server)?;
-            *slot = Some(RunShell::spawn(command, launch, ctx)?.connected_to(Target::of(server, &runtime_dir())));
+            let dir = self.2.clone().unwrap_or_else(runtime_dir);
+            let (command, launch) = command_for_at(server, &dir)?;
+            *slot = Some(RunShell::spawn(command, launch, ctx)?.connected_to(Target::of(server, &dir), self.2.is_some()));
         }
         Ok(())
     }
@@ -373,15 +383,21 @@ fn connection_options(control_dir: &Path, interactive_auth: bool) -> Vec<String>
 /// What the agent is told when it asks to run before the user has opened the connection.
 pub(super) const NOT_CONNECTED: &str = "The run connection is not open. The user opens it with Connect in the Run panel; an agent never opens connections.";
 
+#[cfg(test)]
 pub(super) fn command_for(server: &Server) -> Result<(Command, Launch), String> {
-    let dir = runtime_dir();
-    if let Some(parent) = dir.parent().filter(|_| std::env::var_os("XDG_RUNTIME_DIR").is_none()) {
+    command_for_at(server, &runtime_dir())
+}
+
+fn command_for_at(server: &Server, dir: &Path) -> Result<(Command, Launch), String> {
+    let base = runtime_dir();
+    if let Some(parent) = base.parent().filter(|_| std::env::var_os("XDG_RUNTIME_DIR").is_none()) {
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
-    private_dir(&dir)?;
+    if dir != base { private_dir(&base)?; }
+    private_dir(dir)?;
     let tag = RUN_TAG.fetch_add(1, Ordering::Relaxed);
     let launch = if server.forward_runs { launch::prepare_forwarding(server, tag)? } else { launch::prepare(server, tag)? };
-    let mut args = connection_options(&dir, !launch.env.is_empty());
+    let mut args = connection_options(dir, !launch.env.is_empty());
     args.extend(launch.args.iter().cloned());
     args.push(REMOTE_SHELL.to_string());
     let mut command = Command::new("ssh");
@@ -467,17 +483,27 @@ pub(super) fn mentions_sudo(block: &str) -> bool {
 }
 
 impl RunPanel {
+    /// Group tabs use their own control socket, so closing one cannot end another tab's connection.
+    pub(super) fn isolated() -> Self {
+        let tag = uuid::Uuid::new_v4().simple().to_string();
+        Self { shell: SharedShell(Arc::default(), TransferLog::default(), Some(runtime_dir().join(&tag[..12]))), ..Self::default() }
+    }
+
     /// The password this tab uses: its own when one is set in Settings, else the one saved with the server.
     pub fn sudo_for<'a>(&'a self, server: &'a Server) -> &'a str {
         if self.tab_sudo.is_empty() { &server.sudo_password } else { &self.tab_sudo }
     }
 
-    fn sudo_settings(&mut self, ui: &mut egui::Ui, server: &Server) {
-        let source = match (self.tab_sudo.is_empty(), server.sudo_password.is_empty()) {
+    fn sudo_source(&self, server: &Server) -> &'static str {
+        match (self.tab_sudo.is_empty(), server.sudo_password.is_empty()) {
             (false, _) => "this tab",
             (true, false) => "server default",
             (true, true) => "none",
-        };
+        }
+    }
+
+    fn sudo_settings(&mut self, ui: &mut egui::Ui, server: &Server) {
+        let source = self.sudo_source(server);
         ui.horizontal(|ui| {
             ui.label("Sudo password");
             ui.weak(source);
@@ -507,16 +533,11 @@ impl RunPanel {
         self.sudo_to_save.take()
     }
 
-    pub fn show_access(&mut self) {
-        self.open = true;
-        self.view = View::Access;
-    }
-
     pub fn show(&mut self, ui: &mut egui::Ui, server: &Server, refused: &[JournalEntry], keys: &[KeyEvent], access: impl FnOnce(&mut egui::Ui), settings: impl FnOnce(&mut egui::Ui)) {
         let busy = self.runs.iter().any(Run::running);
         let agent_unseen = self.runs.iter().filter(|r| r.agent.is_some() && !self.seen.contains(&r.serial)).count();
         ui.add_space(4.0);
-        ui.horizontal(|ui| {
+        egui::ScrollArea::horizontal().id_salt("ssh_run_tabs").auto_shrink([false, true]).show(ui, |ui| ui.horizontal(|ui| {
             ui.selectable_value(&mut self.view, View::You, "You");
             ui.selectable_value(&mut self.view, View::Agent, if agent_unseen > 0 { format!("Agent ({agent_unseen} new)") } else { "Agent".into() });
             ui.selectable_value(&mut self.view, View::Access, "Access");
@@ -530,7 +551,7 @@ impl RunPanel {
                     self.error = Some(e);
                 }
             }
-        });
+        }));
         if self.view == View::You {
             self.command_block(ui, server, busy);
         }
@@ -623,6 +644,10 @@ impl RunPanel {
                 self.shell.forget_sudo();
                 self.sudo_to_save = Some(String::new());
             }
+            match self.sudo_source(server) {
+                "none" => ui.weak("sudo not set"),
+                source => ui.colored_label(ui.visuals().selection.bg_fill, format!("sudo set ({source})")),
+            };
             if ui.add_enabled(self.shell.connected(), egui::Button::new("Copy files")).on_hover_text("Upload or download over the open connection").clicked() {
                 self.copy_form.open = true;
             }
@@ -781,7 +806,7 @@ fn refused_view(ui: &mut egui::Ui, entry: &JournalEntry, now: DateTime<Local>, k
         if let Some(key) = key {
             ui.weak(egui::RichText::new(key).monospace()).on_hover_text("The passphrase this call used");
         }
-        ui.label(egui::RichText::new(first_line).monospace()).on_hover_text(if entry.detail.is_empty() { entry.command.clone() } else { format!("{}\n{}", entry.command, entry.detail) });
+        ui.add(egui::Label::new(egui::RichText::new(first_line).monospace()).truncate()).on_hover_text(if entry.detail.is_empty() { entry.command.clone() } else { format!("{}\n{}", entry.command, entry.detail) });
         if ui.small_button("Copy command").clicked() {
             ui.ctx().copy_text(entry.command.clone());
         }
@@ -864,6 +889,9 @@ fn header_text(ui: &egui::Ui, run: &Run, row: &RunRow<'_>) -> egui::text::Layout
     }
     let first_line: String = run.block.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().chars().take(80).collect();
     part(first_line, &mono, visuals.text_color());
+    job.wrap.max_width = (ui.available_width() - 30.0).max(40.0);
+    job.wrap.max_rows = 1;
+    job.wrap.break_anywhere = true;
     job
 }
 
@@ -1064,6 +1092,15 @@ mod tests {
         assert_eq!(tail("a\nb\nc\nd\n", 2), ("c\nd\n", 4));
         assert_eq!(tail("a\nb\n", 5), ("a\nb\n", 2));
         assert_eq!(tail("a\nb\nc", 1), ("c", 3));
+    }
+
+    #[test]
+    fn group_run_connections_have_distinct_private_control_paths() {
+        let first = RunPanel::isolated();
+        let second = RunPanel::isolated();
+        assert!(first.shell.2.is_some());
+        assert_ne!(first.shell.2, second.shell.2);
+        assert_ne!(first.shell.2, RunPanel::default().shell.2);
     }
 
     #[test]

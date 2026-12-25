@@ -22,7 +22,7 @@ fn rig_with(command: Command, dir: Option<PathBuf>) -> Rig {
     let ctx = egui::Context::default();
     let shell = SharedShell::with(RunShell::spawn(command, (), &ctx).unwrap());
     let (sender, events) = mpsc::unbounded_channel();
-    Rig { exec: TabExec::new("ssh:web#0".into(), Server::default(), shell, ctx, sender), events, dir }
+    Rig { exec: TabExec::new("ssh:web".into(), Server::default(), shell, ctx, sender), events, dir }
 }
 
 fn rig() -> Rig {
@@ -46,7 +46,7 @@ async fn an_agent_never_opens_the_connection_itself() {
     let ctx = egui::Context::default();
     let shell = SharedShell::default();
     let (sender, _events) = mpsc::unbounded_channel();
-    let exec = TabExec::new("ssh:web#0".into(), Server { name: "web".into(), host: "h".into(), ..Server::default() }, shell.clone(), ctx, sender);
+    let exec = TabExec::new("ssh:web".into(), Server { name: "web".into(), host: "h".into(), ..Server::default() }, shell.clone(), ctx, sender);
     let result = exec.run("claude", "uptime", Duration::from_secs(5)).await;
     assert_eq!(result, Err(ExecError::Disconnected(crate::features::ssh::run::NOT_CONNECTED.into())));
     assert!(!shell.exists());
@@ -66,7 +66,7 @@ async fn an_agent_copy_never_opens_the_connection_either() {
     let ctx = egui::Context::default();
     let shell = SharedShell::default();
     let (sender, _events) = mpsc::unbounded_channel();
-    let exec = TabExec::new("ssh:web#0".into(), Server { name: "web".into(), host: "h".into(), ..Server::default() }, shell.clone(), ctx, sender);
+    let exec = TabExec::new("ssh:web".into(), Server { name: "web".into(), host: "h".into(), ..Server::default() }, shell.clone(), ctx, sender);
     let copy = Transfer { direction: mitm_core::agent_control::host::Direction::Download, local: String::new(), remote: "/etc/hosts".into(), recursive: false };
     let result = exec.transfer("claude", copy, Duration::from_secs(5)).await;
     assert_eq!(result, Err(ExecError::Failed(crate::features::ssh::run::NOT_CONNECTED.into())));
@@ -109,7 +109,7 @@ async fn a_command_returns_its_output_and_exit_code_and_is_handed_to_the_history
     let out = rig.exec.run("claude", "echo hi; echo oops >&2; (exit 4)", WAIT).await.unwrap();
     assert_eq!(out, RunOutput { text: "hi\noops\n".into(), exit: Some(4), truncated: false });
     let Some(UiEvent::Ran { tab, run }) = rig.events.recv().await else { panic!("no history event") };
-    assert_eq!(tab, "ssh:web#0");
+    assert_eq!(tab, "ssh:web");
     assert_eq!(run.agent.as_deref(), Some("claude"));
     assert_eq!(run.block, "echo hi; echo oops >&2; (exit 4)");
 }

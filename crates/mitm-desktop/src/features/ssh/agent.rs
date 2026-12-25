@@ -107,6 +107,17 @@ impl AgentUi {
         }
     }
 
+    /// Called only by an explicit group launch, whose saved settings name the requested access.
+    pub(super) fn enable_group(&mut self, grants: &Grants, tab: &str, name: &str, mode: Mode, ttl: Option<Duration>, rotating: bool) -> Result<(), String> {
+        let passphrase = zeroize::Zeroizing::new(random_passphrase());
+        grants.allow(tab, name, &passphrase, ttl)?;
+        grants.set_rotating(tab, rotating);
+        if let Err(error) = grants.set_mode(tab, mode) { grants.revoke(tab); return Err(error.to_string()); }
+        self.agent = Some(name.trim().to_string());
+        self.shows_key = true;
+        Ok(())
+    }
+
     fn choose_mode(&mut self, grants: &Grants, tab: &str, mode: Mode) {
         if mode == Mode::Full {
             self.confirm_full = true;
@@ -210,6 +221,21 @@ mod tests {
 
     fn filled(name: &str, passphrase: &str) -> AgentUi {
         AgentUi { name: name.into(), passphrase: passphrase.into(), ..AgentUi::default() }
+    }
+
+    #[test]
+    fn group_grants_use_independent_passphrases_and_requested_settings() {
+        let grants = Grants::default();
+        let mut one = AgentUi::default();
+        let mut two = AgentUi::default();
+        one.enable_group(&grants, "ssh:one", "agent", Mode::Full, None, true).unwrap();
+        two.enable_group(&grants, "ssh:two", "agent", Mode::Full, None, true).unwrap();
+        let first = grants.current_passphrase("ssh:one").unwrap();
+        let second = grants.current_passphrase("ssh:two").unwrap();
+        assert_ne!(first, second);
+        assert_eq!(grants.mode("ssh:one"), Some(Mode::Full));
+        grants.revoke("ssh:one");
+        assert_eq!(grants.authenticate("ssh:two", &second), Ok("agent".into()));
     }
 
     #[test]

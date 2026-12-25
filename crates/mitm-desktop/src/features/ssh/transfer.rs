@@ -42,6 +42,13 @@ impl Target {
         args
     }
 
+    /// Close only this target's control master; control operations never start a new connection.
+    pub(super) fn exit_args(&self) -> Vec<String> {
+        let mut args = self.check_args();
+        args[1] = "exit".into();
+        args
+    }
+
     /// `ssh -O <operation>` on the open connection: `forward` and `cancel` add and drop a `-L` while it runs.
     pub(super) fn forward_args(&self, operation: &str, spec: &str) -> Vec<String> {
         let mut args = vec!["-O".to_string(), operation.into()];
