@@ -131,6 +131,16 @@ pub fn save_profile(db: &Db, previous: Option<&str>, profile: &Profile) -> Resul
     credentials::save_credential(db, &credential).map_err(|e| e.to_string())
 }
 
+/// Puts the named connections in this order.
+pub fn reorder_profiles(db: &Db, names: &[String]) -> Result<(), String> {
+    let vault = vault_id(db)?;
+    let mut ids = Vec::new();
+    for name in names {
+        ids.extend(existing(db, &vault, name)?.map(|c| c.id));
+    }
+    credentials::reorder_credentials(db, &vault, &ids).map_err(|e| e.to_string())
+}
+
 pub fn delete_profile(db: &Db, name: &str) -> Result<(), String> {
     let vault = vault_id(db)?;
     match existing(db, &vault, name)? {

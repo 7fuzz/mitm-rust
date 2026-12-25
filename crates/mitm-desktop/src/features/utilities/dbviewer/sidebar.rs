@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use dbviewer_core::{SavedQuery, TableKind, TableRef};
-use egui::containers::menu::MenuButton;
 use egui::{Align, Layout, RichText};
 
 use mitm_core::credentials;
@@ -9,10 +8,12 @@ use mitm_core::credentials;
 use super::{App, Connection};
 use crate::ui::icons;
 use crate::ui::theme::{color, Tone};
+use crate::widgets::reorder;
 use crate::widgets::search::search_field;
 
 const ROW_HEIGHT: f32 = 22.0;
-const MENU_WIDTH: f32 = 200.0;
+const ACTIONS_WIDTH: f32 = 48.0;
+const CONNECTIONS_HEIGHT: f32 = 150.0;
 const RECENT_LIMIT: usize = 6;
 
 pub type RowCounts = HashMap<String, HashMap<String, i64>>;
@@ -113,64 +114,59 @@ impl App {
 
     fn connection_header(&mut self, ui: &mut egui::Ui) {
         let failed = self.error.is_some() && self.last_connect.is_some() && matches!(self.connection, Connection::Disconnected);
-        let (tone, title) = match &self.connection {
-            Connection::Disconnected if failed => (Tone::Danger, RichText::new("Connection failed").strong()),
-            Connection::Disconnected => (Tone::Neutral, RichText::new("Not connected").weak()),
-            Connection::Connecting(name) => (Tone::Warn, RichText::new(format!("Connecting to {name}…")).strong()),
-            Connection::Connected { name, .. } => (Tone::Success, RichText::new(name).strong()),
-        };
-        let button = egui::Button::new((RichText::new("●").color(color(ui, tone)), title, RichText::new(icons::CARET_DOWN).weak())).frame_when_inactive(false);
-
-        let active = self.active_profile_name().map(str::to_string);
         let connected = matches!(self.connection, Connection::Connected { .. });
-        let (mut connect, mut edit, mut delete, mut new, mut disconnect) = (None, None, None, false, false);
-        let profiles = &self.profiles;
-        MenuButton::from_button(button).ui(ui, |ui| {
-            ui.set_width(MENU_WIDTH);
-            if profiles.is_empty() {
-                ui.label(RichText::new("No connections yet").weak());
-            }
-            for (i, profile) in profiles.iter().enumerate() {
-                let label = if profile.ssh.is_some() { format!("{} (ssh)", profile.name) } else { profile.name.clone() };
+        let active = self.active_profile_name().map(str::to_string);
+        let (mut connect, mut edit, mut delete, mut new, mut disconnect, mut moved) = (None, None, None, false, false, None);
+        ui.horizontal(|ui| {
+            ui.heading("Connections");
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                new = icon_button(ui, icons::PLUS, "New connection").clicked();
+                disconnect = connected && icon_button(ui, icons::X, "Disconnect").clicked();
+            });
+        });
+        if self.profiles.is_empty() {
+            ui.label(RichText::new("No connections yet").weak().small());
+        }
+        egui::ScrollArea::vertical().id_salt("dbviewer_connections").max_height(CONNECTIONS_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            for (i, profile) in self.profiles.iter().enumerate() {
                 let is_active = active.as_deref() == Some(profile.name.as_str());
-                let (rect, row) = ui.allocate_exact_size(egui::vec2(MENU_WIDTH, ROW_HEIGHT), egui::Sense::click());
-                if row.hovered() || is_active {
-                    let fill = if is_active { ui.visuals().selection.bg_fill.gamma_multiply(0.5) } else { ui.visuals().widgets.hovered.weak_bg_fill };
-                    ui.painter().rect_filled(rect, 4, fill);
+                let tone = match (&self.connection, is_active) {
+                    (Connection::Connected { .. }, true) => Tone::Success,
+                    (Connection::Connecting(_), true) => Tone::Warn,
+                    (_, true) if failed => Tone::Danger,
+                    _ => Tone::Neutral,
+                };
+                let (rect, row) = ui.allocate_exact_size(egui::vec2(ui.available_width(), ROW_HEIGHT), egui::Sense::click_and_drag());
+                if is_active {
+                    ui.painter().rect_filled(rect, 4, ui.visuals().selection.bg_fill.gamma_multiply(0.5));
+                } else if row.hovered() {
+                    ui.painter().rect_filled(rect, 4, ui.visuals().widgets.hovered.weak_bg_fill);
                 }
-                let actions = egui::Rect::from_min_max(egui::pos2(rect.right() - 48.0, rect.top()), rect.right_bottom());
+                if let Some((dragged, after)) = reorder::row(ui, &row, "dbviewer_connections", &profile.name) {
+                    moved = Some((dragged, profile.name.clone(), after));
+                }
+                let actions = egui::Rect::from_min_max(egui::pos2(rect.right() - ACTIONS_WIDTH, rect.top()), rect.right_bottom());
                 let mut buttons = ui.new_child(egui::UiBuilder::new().max_rect(actions).layout(Layout::right_to_left(Align::Center)));
-                if icon_button(&mut buttons, icons::TRASH, "Delete").clicked() {
-                    delete = Some(i);
-                    ui.close();
-                }
-                if icon_button(&mut buttons, icons::PENCIL_SIMPLE, "Edit").clicked() {
-                    edit = Some(i);
-                    ui.close();
-                }
+                let (mut trash, mut pencil) = (false, false);
+                trash |= icon_button(&mut buttons, icons::TRASH, "Delete").clicked();
+                pencil |= icon_button(&mut buttons, icons::PENCIL_SIMPLE, "Edit").clicked();
                 let text_rect = egui::Rect::from_min_max(egui::pos2(rect.left() + 8.0, rect.top()), egui::pos2(actions.left(), rect.bottom()));
-                ui.painter().with_clip_rect(text_rect).text(
-                    egui::pos2(text_rect.left(), rect.center().y),
-                    egui::Align2::LEFT_CENTER,
-                    label,
-                    egui::TextStyle::Body.resolve(ui.style()),
-                    ui.visuals().text_color(),
-                );
-                if row.clicked() && connect.is_none() && edit.is_none() && delete.is_none() {
+                let label = if profile.ssh.is_some() { format!("{} (ssh)", profile.name) } else { profile.name.clone() };
+                let painter = ui.painter().with_clip_rect(text_rect);
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                painter.text(egui::pos2(text_rect.left(), rect.center().y), egui::Align2::LEFT_CENTER, "●", font.clone(), color(ui, tone));
+                painter.text(egui::pos2(text_rect.left() + 16.0, rect.center().y), egui::Align2::LEFT_CENTER, label, font, ui.visuals().text_color());
+                if trash {
+                    delete = Some(i);
+                } else if pencil {
+                    edit = Some(i);
+                } else if row.clicked() && !is_active {
                     connect = Some(i);
-                    ui.close();
                 }
-            }
-            ui.separator();
-            if ui.button("New connection").clicked() {
-                new = true;
-                ui.close();
-            }
-            if connected && ui.button("Disconnect").clicked() {
-                disconnect = true;
-                ui.close();
             }
         });
+        ui.add_space(2.0);
 
         if let Some(profile) = self.connected_profile() {
             let mut parts = vec![profile.engine.label().to_string()];
@@ -183,6 +179,13 @@ impl App {
             ui.label(RichText::new(parts.join(" · ")).weak().small());
         }
 
+        if let Some((dragged, target, after)) = moved {
+            let names: Vec<String> = self.profiles.iter().map(|p| p.name.clone()).collect();
+            if let Err(e) = super::store::reorder_profiles(&self.db, &reorder::moved(&names, &dragged, &target, after)) {
+                self.error = Some(e);
+            }
+            self.reload_profiles();
+        }
         if let Some(i) = connect {
             self.request_connect(ui.ctx(), i);
         }

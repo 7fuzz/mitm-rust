@@ -22,3 +22,4 @@ pub mod subtabs;
 pub mod list_row;
 pub mod segmented;
 pub mod toggle;
+pub mod reorder;
