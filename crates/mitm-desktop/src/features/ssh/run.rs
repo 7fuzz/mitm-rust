@@ -425,6 +425,7 @@ enum View {
     Tunnels,
     Settings,
     Transfers,
+    Files,
 }
 
 #[derive(Default)]
@@ -441,6 +442,7 @@ pub struct RunPanel {
     sudo_ask: Option<SudoPrompt>,
     sudo_to_save: Option<String>,
     copy_form: TransferForm,
+    files: super::files::Files,
     live: LiveTunnels,
     tab_sudo: zeroize::Zeroizing<String>,
     sudo_draft: zeroize::Zeroizing<String>,
@@ -521,6 +523,7 @@ impl RunPanel {
             ui.selectable_value(&mut self.view, View::Tunnels, if self.live.len() > 0 { format!("Tunnels ({})", self.live.len()) } else { "Tunnels".into() });
             let copying = self.shell.transfers().running();
             ui.selectable_value(&mut self.view, View::Transfers, if copying > 0 { format!("Transfers ({copying})") } else { "Transfers".into() });
+            ui.selectable_value(&mut self.view, View::Files, "Files");
             ui.selectable_value(&mut self.view, View::Settings, "Settings");
             if !self.shell.connected() && ui.small_button("Connect").on_hover_text("Open the run connection; the AI agent can only run once it is open").clicked() {
                 if let Err(e) = self.shell.connect(server, ui.ctx()) {
@@ -535,6 +538,11 @@ impl RunPanel {
         self.copy_form.show(ui.ctx(), &self.shell);
         self.live.sync(&self.shell, &server.tunnels, ui.ctx());
         ui.separator();
+        if self.view == View::Files {
+            let password = zeroize::Zeroizing::new(self.sudo_for(server).to_string());
+            self.files.show(ui, &self.shell, server, &password);
+            return;
+        }
         if self.view == View::Transfers {
             super::transfers_view::show(ui, self.shell.transfers());
             return;

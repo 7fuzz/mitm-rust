@@ -5,6 +5,7 @@ mod allowlist;
 mod agent_dialog;
 mod agent_exec;
 mod form;
+mod files;
 mod host;
 mod keyagent;
 mod live_tunnels;

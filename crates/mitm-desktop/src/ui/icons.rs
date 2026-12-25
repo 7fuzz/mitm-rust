@@ -27,6 +27,7 @@ pub const DOWNLOAD_SIMPLE: &str = "\u{E20C}";
 pub const EXPORT: &str = "\u{EAF0}";
 pub const EYE: &str = "\u{E220}";
 pub const EYE_SLASH: &str = "\u{E224}";
+pub const FILE: &str = "\u{E230}";
 pub const FOLDER: &str = "\u{E24A}";
 pub const FUNNEL: &str = "\u{E266}";
 pub const GEAR: &str = "\u{E270}";
