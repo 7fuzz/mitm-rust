@@ -11,7 +11,6 @@ Release builds are attached to each [GitHub release](../../releases). Each file 
 | `mitm-desktop-linux-x64` | Linux x86_64 |
 | `mitm-desktop-macos-arm64`, `mitm-desktop-macos-x64` | macOS, Apple silicon and Intel |
 | `mitm-desktop-windows-x64.exe` | Windows x86_64 |
-| `mitm-mcp-linux-x64`, `mitm-mcp-macos-arm64`, `mitm-mcp-macos-x64` | Agent MCP server (see [Agent access](#agent-access)). Not built for Windows. |
 
 ## Run
 
@@ -75,32 +74,11 @@ Every module is a dock tab. Tabs can be split, moved or floated, and the layout 
 | Fuzzer | Sniper, pitchfork and cluster-bomb attacks over marked `{{variables}}`, with match rules and saved runs. |
 | WebSockets | Sessions and frames, with a composer to send text, JSON or binary frames. |
 | Webhooks | Local receiver with endpoints, signature verification, and replay to a URL. |
-| SSH | Saved servers opened in an in-app terminal with the right key in one click. Servers are credential entries in the `ssh` vault, so keys and passphrases are encrypted with the rest of your credentials; a pasted key is written to a private temp file only while its session runs. Copy with select or `Ctrl + Shift + C`, paste with `Ctrl + Shift + V`. Start it directly with `mitm --open ssh` or `mitm --open ssh:<server>`. |
 | Containers | Browser containers (from the Firefork browser fork) with their flows and runs. Clear a container's flows or one run's flows. |
 | Environments | Workspaces, environments and variables; import and export. |
-| Credentials | Encrypted vaults of entries and fields that requests reference by name. Locks after idle time; entries can be imported from JSON. SSH servers and database connections are stored here too. |
+| Credentials | Encrypted vaults of entries and fields that requests reference by name. Locks after idle time; entries can be imported from JSON. |
 | Settings | Proxy mode and listeners, certificate, appearance, shortcuts, data and a database browser. |
-| Utilities ▸ | JSON Diff, JSON Tools, CVSS (3.1 and 4.0), Encoding, Hashing, HMAC signature, TOTP codes and QR, Markdown editor and preview (with Mermaid diagrams), DB Viewer (PostgreSQL, MySQL and MariaDB, optionally over an SSH tunnel; connections are credential entries in the `databases` vault, so passwords are encrypted with the rest of your credentials). |
-
-## Agent access
-
-An AI agent can run commands in an SSH tab you opened, through `mitm-mcp`, a stdio MCP server. It exposes three tools: `ssh_tabs`, `ssh_run` and `ssh_history`. It keeps no state and no secrets; every call goes to the running app over a local control socket, and the app decides what is allowed.
-
-Access is granted per tab, in the app only:
-
-1. Open an SSH tab and enable agent access on it. Pick how long the grant lasts (30 minutes, 2 hours, or until the tab closes).
-2. Give the agent the passphrase shown. By default it changes after every command; a grant can instead keep one fixed passphrase.
-3. Choose the mode: **read-only** (a fixed list of read commands, the default), **ask** (each command waits for your approval in the app) or **full**.
-
-Five wrong passphrases revoke the grant. Every call is recorded in the tab's journal with the agent's name, never the passphrase. Run history in the app splits into You and Agent.
-
-Register the server with your MCP client. For Claude Code:
-
-```bash
-claude mcp add mitm -- /path/to/mitm-mcp
-```
-
-The socket is `$XDG_RUNTIME_DIR/mitm/control.sock` (or `~/.local/share/mitm/control.sock`), private to your user. It is Unix only, so agent access is not available on Windows. The methods are documented in [docs/CONTROL_API.md](docs/CONTROL_API.md).
+| Utilities ▸ | JSON Diff, JSON Tools, CVSS (3.1 and 4.0), Encoding, Hashing, HMAC signature, TOTP codes and QR, Markdown editor and preview (with Mermaid diagrams). |
 
 Keyboard shortcuts are listed in [docs/SHORTCUTS.md](docs/SHORTCUTS.md) and under **Settings ▸ Shortcuts**.
 
@@ -120,7 +98,6 @@ These differences are intentional:
 
 ```text
 crates/
-├── dbviewer-core/      # Database sessions, SSH tunnels, profiles (used by Utilities ▸ DB Viewer)
 ├── mitm-core/          # Headless engine: no UI code
 │   ├── lib.rs          # MitmCore, the API the app calls
 │   ├── state.rs        # Shared runtime state and types
@@ -130,19 +107,16 @@ crates/
 │   ├── ca/             # Root CA and per-host certificates (rcgen)
 │   ├── db/             # SQLite (WAL) storage and migrations
 │   ├── http/           # Request bodies, cURL parsing, pre/post request steps
-│   ├── agent_control/  # Per-tab agent grants, modes, read-only checker, journal; control-socket agent methods
 │   ├── repeater/  collections/  workspace/  fuzzer/  ws/  webhook/
 │   └── utils/          # Encoding, hashing, JSON and CVSS helpers
-├── mitm-desktop/       # eframe app
-│   ├── main.rs
-│   ├── app/            # MitmApp: commands, state, prefs, background jobs
-│   ├── shell/          # Window lifecycle: startup, instance conflict, DB recovery
-│   ├── ui/             # App-wide chrome: dock, top bar, palette, shortcuts, theme
-│   ├── features/       # One module per tab: state, view, prefs (Utilities ▸ tools in utilities/)
-│   ├── widgets/        # Shared widgets (code view, diff, message pane, splits, …)
-│   └── util/           # File dialogs, copy-as formats
-├── mitm-mcp/           # stdio MCP server: ssh_tabs, ssh_run, ssh_history over the control socket
-└── mitm-terminal/      # PTY session, VT emulator and egui terminal renderer (used by the SSH tab)
+└── mitm-desktop/       # eframe app
+    ├── main.rs
+    ├── app/            # MitmApp: commands, state, prefs, background jobs
+    ├── shell/          # Window lifecycle: startup, instance conflict, DB recovery
+    ├── ui/             # App-wide chrome: dock, top bar, palette, shortcuts, theme
+    ├── features/       # One module per tab: state, view, prefs (Utilities ▸ tools in utilities/)
+    ├── widgets/        # Shared widgets (code view, diff, message pane, splits, …)
+    └── util/           # File dialogs, copy-as formats
 ```
 
 More docs: [docs/WORKSPACE_FILE.md](docs/WORKSPACE_FILE.md) (the import/export format), [docs/API.md](docs/API.md) (the `MitmCore` API), [docs/CONTROL_API.md](docs/CONTROL_API.md) (the control socket), [docs/DATABASE_SCHEMA.md](docs/DATABASE_SCHEMA.md), [docs/SHORTCUTS.md](docs/SHORTCUTS.md).
