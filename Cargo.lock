@@ -3012,14 +3012,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "mitm-mcp"
-version = "0.3.0"
-dependencies = [
- "dirs",
- "serde_json",
-]
-
-[[package]]
 name = "mitm-terminal"
 version = "0.1.0"
 dependencies = [

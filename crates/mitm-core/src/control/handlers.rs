@@ -21,10 +21,6 @@ pub async fn call(core: &MitmCore, method: &str, params: &Value) -> Result<Value
             let run_id = params.get("run_id").and_then(Value::as_i64);
             Ok(json!({ "deleted": core.delete_container_flows(&text(params, "id")?, run_id)? }))
         }
-        "agent_tabs" => crate::agent_control::agent_tabs(core),
-        "agent_run" => crate::agent_control::agent_run(core, params).await,
-        "agent_transfer" => crate::agent_control::agent_transfer(core, params).await,
-        "agent_history" => crate::agent_control::agent_history(core, params),
         other => Err(format!("Unknown method '{other}'")),
     }
 }
