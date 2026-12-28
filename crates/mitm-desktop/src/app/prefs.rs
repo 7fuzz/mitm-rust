@@ -1,7 +1,7 @@
 use eframe::Storage;
 use egui_dock::DockState;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use crate::ui::dock::{self, Tab};
 use crate::features::collections::CollectionsPrefs;
 use crate::features::credentials::CredentialsPrefs;
@@ -23,14 +23,12 @@ use crate::features::traffic::TrafficPrefs;
 use crate::features::webhooks::WebhooksPrefs;
 use crate::features::websockets::WebSocketsPrefs;
 use crate::app::state::AppState;
+use super::saved_layout::DockLayout;
 
 // Separate keys, so a section that stops parsing resets alone instead of wiping the rest.
 trait Section: Serialize + DeserializeOwned + Default {
     const KEY: &'static str;
 }
-
-#[derive(Serialize, Deserialize, Default)]
-struct DockLayout(Option<DockState<Tab>>);
 
 impl Section for DockLayout {
     const KEY: &'static str = "dock";

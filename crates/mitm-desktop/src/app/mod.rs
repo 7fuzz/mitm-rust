@@ -3,6 +3,7 @@ pub mod command;
 pub mod cx;
 pub mod jobs;
 pub mod prefs;
+mod saved_layout;
 pub mod state;
 mod poll;
 mod startup;

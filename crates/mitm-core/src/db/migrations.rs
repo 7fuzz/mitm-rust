@@ -158,7 +158,7 @@ pub const MIGRATIONS: &[MigrationSpec] = &[
         version: 25,
         name: "20261023_0025_dbviewer",
         sql: include_str!("../../migrations/20261023_0025_dbviewer.sql"),
-        after: Some(crate::db::dbviewer_db::import_json_files),
+        after: None,
     },
     MigrationSpec {
         version: 26,
@@ -317,3 +317,49 @@ pub fn run_all(event_bus: Option<&EventBus>, conn: &Connection) -> Result<(), St
     Ok(())
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::credentials::{create_credential, create_vault, list_credentials};
+    use crate::db::{init_database, Db};
+
+    fn migrate_up_to(conn: &Connection, version: u32) {
+        conn.execute_batch("CREATE TABLE _schema_migrations (name TEXT PRIMARY KEY, executed_at DATETIME DEFAULT CURRENT_TIMESTAMP)").unwrap();
+        for m in MIGRATIONS.iter().filter(|m| m.version <= version) {
+            for statement in m.sql.split(';').map(str::trim).filter(|s| !s.is_empty()) {
+                if let Err(e) = conn.execute(statement, []) {
+                    let e = e.to_string();
+                    assert!(e.contains("duplicate column name") || e.contains("already exists"), "{}: {e}", m.name);
+                }
+            }
+            if let Some(after) = m.after {
+                after(conn).unwrap();
+            }
+            conn.execute("INSERT INTO _schema_migrations (name) VALUES (?)", [m.name]).unwrap();
+        }
+        conn.execute(&format!("PRAGMA user_version = {version}"), []).unwrap();
+    }
+
+    #[test]
+    fn a_database_from_before_the_db_viewer_migrates_and_keeps_its_vaults() {
+        let dir = std::env::temp_dir().join(format!("mitm-pre25-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let db = Db::new(dir.join("test.db"));
+        migrate_up_to(&db.conn().unwrap(), 24);
+        for vault in ["ssh", "databases"] {
+            let id = create_vault(&db, vault).unwrap().id;
+            create_credential(&db, &id, "prod").unwrap();
+        }
+
+        init_database(&db, None).unwrap();
+
+        let conn = db.conn().unwrap();
+        let version: u32 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, MIGRATIONS.last().unwrap().version);
+        assert_eq!(conn.query_row("SELECT COUNT(*) FROM dbviewer_queries", [], |r| r.get::<_, i64>(0)).unwrap(), 0);
+        let mut kept: Vec<String> = list_credentials(&db).unwrap().into_iter().map(|c| format!("{}/{}", c.vault, c.name)).collect();
+        kept.sort();
+        assert_eq!(kept, ["databases/prod", "ssh/prod"]);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

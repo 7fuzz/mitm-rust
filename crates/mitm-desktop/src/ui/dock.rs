@@ -31,7 +31,6 @@ pub enum Tab {
     Markdown,
     Cvss,
     Totp,
-    DbViewer,
     Help,
     /// The traffic inspector detached from Traffic; opened from the inspector, not from panel menus.
     Inspector,
@@ -39,7 +38,7 @@ pub enum Tab {
 }
 
 impl Tab {
-    pub const ALL: [Tab; 24] = [
+    pub const ALL: [Tab; 23] = [
         Tab::Traffic,
         Tab::Repeater,
         Tab::Fuzzer,
@@ -61,7 +60,6 @@ impl Tab {
         Tab::Markdown,
         Tab::Cvss,
         Tab::Totp,
-        Tab::DbViewer,
         Tab::Help,
         Tab::Ssh,
     ];
@@ -89,7 +87,6 @@ impl Tab {
             Tab::Markdown => "Markdown",
             Tab::Cvss => "CVSS",
             Tab::Totp => "TOTP",
-            Tab::DbViewer => "DB Viewer",
             Tab::Help => "Help",
             Tab::Inspector => "Inspector",
             Tab::Ssh => "SSH",
@@ -114,7 +111,6 @@ impl Tab {
         Tab::Hashing,
         Tab::HmacTool,
         Tab::Totp,
-        Tab::DbViewer,
     ];
 
     pub fn is_utility(&self) -> bool {
@@ -283,7 +279,6 @@ impl TabViewer<'_> {
             Tab::Markdown => features::utilities::markdown::show(ui, &mut state.markdown, cmds),
             Tab::Cvss => features::utilities::cvss::show(ui, &mut state.cvss),
             Tab::Totp => features::utilities::totp::show(ui, &mut state.totp, cmds),
-            Tab::DbViewer => features::utilities::dbviewer::show(ui, &mut state.dbviewer, self.db, || state.credentials.mark_stale()),
             Tab::Ssh => features::ssh::show(ui, &mut state.ssh, self.db, || state.credentials.mark_stale()),
             Tab::Help => features::help::show(ui),
             Tab::Environments => features::environments::show(ui, &mut state.environments, &state.credentials.linked, cmds),
