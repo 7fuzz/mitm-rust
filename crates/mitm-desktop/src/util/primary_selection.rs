@@ -15,7 +15,7 @@ pub struct PrimarySelection {
 
 impl Default for PrimarySelection {
     fn default() -> Self {
-        Self::new(mitm_terminal::primary::get, mitm_terminal::primary::set)
+        Self::new(super::primary_clipboard::get, super::primary_clipboard::set)
     }
 }
 

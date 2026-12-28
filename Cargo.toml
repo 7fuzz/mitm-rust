@@ -2,7 +2,6 @@
 members = [
     "crates/mitm-core",
     "crates/mitm-desktop",
-    "crates/mitm-terminal",
 ]
 resolver = "2"
 
