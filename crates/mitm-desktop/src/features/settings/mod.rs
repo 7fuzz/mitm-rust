@@ -9,8 +9,9 @@ use mitm_core::proxy::listener::{ListenerConfig, ListenerStatus, ProxyMode};
 pub use commands::{handle, poll, Cmd, Settings};
 pub use view::show;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum SettingsSection {
+    #[default]
     Proxy,
     Certificate,
     Appearance,
@@ -19,11 +20,10 @@ pub enum SettingsSection {
     Storage,
     Credentials,
     Database,
-    Ssh,
 }
 
 impl SettingsSection {
-    pub const ALL: [SettingsSection; 9] = [
+    pub const ALL: [SettingsSection; 8] = [
         SettingsSection::Proxy,
         SettingsSection::Certificate,
         SettingsSection::Appearance,
@@ -32,7 +32,6 @@ impl SettingsSection {
         SettingsSection::Storage,
         SettingsSection::Credentials,
         SettingsSection::Database,
-        SettingsSection::Ssh,
     ];
 
     pub fn name(self) -> &'static str {
@@ -45,7 +44,6 @@ impl SettingsSection {
             SettingsSection::Storage => "Storage",
             SettingsSection::Credentials => "Credentials",
             SettingsSection::Database => "Database",
-            SettingsSection::Ssh => "SSH terminal",
         }
     }
 }
@@ -53,6 +51,7 @@ impl SettingsSection {
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct SettingsPrefs {
+    #[serde(deserialize_with = "crate::util::known_variant::or_default")]
     pub section: SettingsSection,
     pub list_fraction: f32,
 }
@@ -179,5 +178,18 @@ impl Default for ListenerForm {
             host: String::new(),
             port: "8082".to_string(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_saved_section_that_is_gone_resets_alone() {
+        let load = |text: &str| eframe::get_value::<SettingsPrefs>(&crate::util::test_storage::with("settings", text), "settings").unwrap();
+        let prefs = load("(section:Ssh,list_fraction:0.3)");
+        assert_eq!((prefs.section, prefs.list_fraction), (SettingsSection::Proxy, 0.3));
+        assert_eq!(load("(section:Database,list_fraction:0.3)").section, SettingsSection::Database);
     }
 }

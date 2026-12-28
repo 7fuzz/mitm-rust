@@ -7,3 +7,5 @@ pub mod known_variant;
 pub mod markup;
 pub mod save_queue;
 pub mod primary_selection;
+#[cfg(test)]
+pub mod test_storage;

@@ -12,7 +12,6 @@ pub mod repeater;
 pub mod request_editor;
 pub mod rewrite;
 pub mod settings;
-pub mod ssh;
 pub mod traffic;
 pub mod utilities;
 pub mod webhooks;

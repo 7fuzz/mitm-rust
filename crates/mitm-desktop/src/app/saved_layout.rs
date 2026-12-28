@@ -51,32 +51,17 @@ fn first_unknown(stored: &DockState<StoredTab>) -> Option<TabPath> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
+    use eframe::Storage;
     use egui_dock::{Node, Split};
     use super::*;
-
-    #[derive(Default)]
-    struct Storage(HashMap<String, String>);
-
-    impl eframe::Storage for Storage {
-        fn get_string(&self, key: &str) -> Option<String> {
-            self.0.get(key).cloned()
-        }
-        fn set_string(&mut self, key: &str, value: String) {
-            self.0.insert(key.to_string(), value);
-        }
-        fn remove_string(&mut self, key: &str) {
-            self.0.remove(key);
-        }
-        fn flush(&mut self) {}
-    }
+    use crate::util::test_storage::{self, TestStorage};
 
     /// Goes through eframe's own save and load, with `Hashing` and `Cvss` standing in for tabs that no longer exist.
     fn reload(dock: DockState<Tab>) -> Option<DockState<Tab>> {
-        let mut storage = Storage::default();
+        let mut storage = TestStorage::default();
         eframe::set_value(&mut storage, "dock", &DockLayout(Some(dock)));
-        let saved = storage.0["dock"].replace("Hashing", "RemovedA").replace("Cvss", "RemovedB");
-        storage.0.insert("dock".to_string(), saved);
+        let saved = storage.get_string("dock").unwrap().replace("Hashing", "RemovedA").replace("Cvss", "RemovedB");
+        storage.set_string("dock", saved);
         eframe::get_value::<DockLayout>(&storage, "dock").expect("the layout still parses").0
     }
 
@@ -92,10 +77,10 @@ mod tests {
     #[test]
     fn a_layout_saved_by_0_3_1_keeps_its_other_tabs() {
         let saved = "(Some((surfaces:[Main((nodes:[Leaf((rect:(min:(x:0.0,y:35.0),max:(x:1241.8125,y:659.8125)),viewport:(min:(x:0.0,y:65.0),max:(x:1241.8125,y:659.8125)),tabs:[Traffic,Ssh,DbViewer],active:(2),scroll:0.0,collapsed:false,tab_bar_hidden:false))],focused_node:Some((0)),collapsed:false,collapsed_leaf_count:1))],focused_surface:Some((0)))))";
-        let storage = Storage(HashMap::from([("dock".to_string(), saved.to_string())]));
+        let storage = test_storage::with("dock", saved);
         let mut dock = eframe::get_value::<DockLayout>(&storage, "dock").unwrap().0.unwrap();
-        assert_eq!(tabs(&dock), [Tab::Traffic, Tab::Ssh]);
-        assert_eq!(dock.find_active_focused().map(|(_, tab)| *tab), Some(Tab::Ssh));
+        assert_eq!(tabs(&dock), [Tab::Traffic]);
+        assert_eq!(dock.find_active_focused().map(|(_, tab)| *tab), Some(Tab::Traffic));
     }
 
     #[test]
@@ -108,9 +93,9 @@ mod tests {
     }
 
     fn eframe_text(dock: &DockState<Tab>) -> String {
-        let mut storage = Storage::default();
+        let mut storage = TestStorage::default();
         eframe::set_value(&mut storage, "dock", dock);
-        storage.0.remove("dock").unwrap()
+        storage.get_string("dock").unwrap()
     }
 
     #[test]

@@ -34,11 +34,10 @@ pub enum Tab {
     Help,
     /// The traffic inspector detached from Traffic; opened from the inspector, not from panel menus.
     Inspector,
-    Ssh,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 23] = [
+    pub const ALL: [Tab; 22] = [
         Tab::Traffic,
         Tab::Repeater,
         Tab::Fuzzer,
@@ -61,7 +60,6 @@ impl Tab {
         Tab::Cvss,
         Tab::Totp,
         Tab::Help,
-        Tab::Ssh,
     ];
 
     pub fn name(&self) -> &'static str {
@@ -89,14 +87,13 @@ impl Tab {
             Tab::Totp => "TOTP",
             Tab::Help => "Help",
             Tab::Inspector => "Inspector",
-            Tab::Ssh => "SSH",
         }
     }
 
     /// The non-utility tabs as menus list them, a separator between groups.
     pub const GROUPS: &'static [&'static [Tab]] = &[
         &[Tab::Traffic, Tab::Intercept, Tab::Repeater, Tab::Rewrite, Tab::Fuzzer, Tab::Compare],
-        &[Tab::WebSockets, Tab::Webhooks, Tab::Containers, Tab::Ssh],
+        &[Tab::WebSockets, Tab::Webhooks, Tab::Containers],
         &[Tab::Collections, Tab::Environments, Tab::Credentials],
         &[Tab::Help, Tab::Settings],
     ];
@@ -279,7 +276,6 @@ impl TabViewer<'_> {
             Tab::Markdown => features::utilities::markdown::show(ui, &mut state.markdown, cmds),
             Tab::Cvss => features::utilities::cvss::show(ui, &mut state.cvss),
             Tab::Totp => features::utilities::totp::show(ui, &mut state.totp, cmds),
-            Tab::Ssh => features::ssh::show(ui, &mut state.ssh, self.db, || state.credentials.mark_stale()),
             Tab::Help => features::help::show(ui),
             Tab::Environments => features::environments::show(ui, &mut state.environments, &state.credentials.linked, cmds),
             Tab::Credentials => {
@@ -295,7 +291,6 @@ impl TabViewer<'_> {
                 &mut state.listener_form,
                 &state.traffic,
                 &mut state.credentials,
-                &mut state.ssh,
                 self.db,
                 cmds,
             ),

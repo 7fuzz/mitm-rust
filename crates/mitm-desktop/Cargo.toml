@@ -5,7 +5,6 @@ edition = "2021"
 
 [dependencies]
 mitm-core = { path = "../mitm-core" }
-dbviewer-core = { path = "../dbviewer-core" }
 mitm-terminal = { path = "../mitm-terminal" }
 
 eframe = { version = "0.36.2", features = ["persistence"] }
@@ -16,7 +15,6 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 
 tokio = { version = "1", features = ["full"] }
 crossbeam-channel = "0.5"
-anyhow = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 chrono = "0.4"
@@ -29,7 +27,6 @@ similar = "2"
 arboard = { version = "3", default-features = false, features = ["wayland-data-control", "image-data"] }
 rqrr = { version = "0.10", default-features = false }
 zeroize = "1"
-portable-pty = "0.9.0"
 egui_commonmark = { version = "0.25", default-features = false, features = ["pulldown_cmark"] }
 
 [dev-dependencies]

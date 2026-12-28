@@ -44,7 +44,6 @@ pub struct AppState {
     pub json_tools: JsonToolsState,
     pub markdown: MarkdownState,
     pub totp: TotpState,
-    pub ssh: crate::features::ssh::SshState,
     pub database: crate::features::database::DatabaseState,
     pub environments: crate::features::environments::EnvironmentsState,
     pub credentials: CredentialsState,
@@ -61,7 +60,6 @@ impl AppState {
     }
 
     pub fn load(db: &Db) -> Self {
-        crate::features::ssh::keyfile::sweep_stale();
         let mut state = Self::default();
         state.traffic.load_from_db(db);
         state.repeater.load(db);

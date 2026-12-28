@@ -9,6 +9,10 @@ pub fn or_none<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) 
     Ok(T::deserialize(name).ok())
 }
 
+pub fn or_default<'de, D: Deserializer<'de>, T: Deserialize<'de> + Default>(deserializer: D) -> Result<T, D::Error> {
+    or_none(deserializer).map(Option::unwrap_or_default)
+}
+
 struct VariantName;
 
 impl Visitor<'_> for VariantName {

@@ -18,7 +18,6 @@ use crate::features::intercept::InterceptPrefs;
 use crate::features::repeater::RepeaterPrefs;
 use crate::features::rewrite::RewritePrefs;
 use crate::features::settings::SettingsPrefs;
-use crate::features::ssh::SshPrefs;
 use crate::features::traffic::TrafficPrefs;
 use crate::features::webhooks::WebhooksPrefs;
 use crate::features::websockets::WebSocketsPrefs;
@@ -106,10 +105,6 @@ impl Section for JsonToolsPrefs {
     const KEY: &'static str = "json_tools";
 }
 
-impl Section for SshPrefs {
-    const KEY: &'static str = "ssh_terminal";
-}
-
 impl Section for MarkdownPrefs {
     const KEY: &'static str = "markdown";
 }
@@ -142,7 +137,6 @@ pub fn restore(storage: Option<&dyn Storage>, state: &mut AppState) -> DockState
     state.intercept.prefs = load(storage);
     state.rewrite.prefs = load(storage);
     state.credentials.prefs = load(storage);
-    state.ssh.prefs = load(storage);
     load::<DockLayout>(storage).0.unwrap_or_else(dock::initial_layout)
 }
 
@@ -165,7 +159,6 @@ pub fn carry_over(from: &mut AppState, to: &mut AppState) {
     to.intercept.prefs = std::mem::take(&mut from.intercept.prefs);
     to.rewrite.prefs = std::mem::take(&mut from.rewrite.prefs);
     to.credentials.prefs = std::mem::take(&mut from.credentials.prefs);
-    to.ssh.prefs = std::mem::take(&mut from.ssh.prefs);
 }
 
 pub fn persist(storage: &mut dyn Storage, dock: &DockState<Tab>, state: &AppState) {
@@ -189,5 +182,4 @@ pub fn persist(storage: &mut dyn Storage, dock: &DockState<Tab>, state: &AppStat
     save(storage, &state.intercept.prefs);
     save(storage, &state.rewrite.prefs);
     save(storage, &state.credentials.prefs);
-    save(storage, &state.ssh.prefs);
 }
